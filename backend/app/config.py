@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     # --- LLM (Bedrock) ---
     response_llm: str = "apac.anthropic.claude-sonnet-4-20250514-v1:0"
+    agent_llm: str = ""  # Agent용 모델 (비어있으면 response_llm 사용)
+    intent_llm: str = ""  # Intent 분류용 모델 (비어있으면 response_llm 사용)
 
     # --- Embedding ---
     embedding_model: str = "amazon.titan-embed-text-v2:0"
@@ -58,6 +60,14 @@ class Settings(BaseSettings):
     @property
     def graph_store_read(self) -> str:
         return self.graph_store_reader or self.graph_store
+
+    @property
+    def agent_model_id(self) -> str:
+        return self.agent_llm or self.response_llm
+
+    @property
+    def intent_model_id(self) -> str:
+        return self.intent_llm or self.response_llm
 
 
 settings = Settings()

@@ -194,9 +194,37 @@ evidence = {
 ## Step 2-4: Stage 3 -- 의도 분류 + 데이터소스 라우팅 (IntentClassifier)
 
 ### 작업
-1. 키워드 매칭 기반 의도 분류
-2. 엔티티 추출 (상품명, 지표명)
+1. **2단계 분류 전략**: 키워드 매칭 (1단계) + LLM 폴백 (2단계)
+2. 엔티티 추출 (상품명, 지표명) + LLM 추출 엔티티 병합
 3. **의도 -> RetrievalPlan 매핑** (핵심 신규 로직)
+
+### 2단계 분류 전략
+```
+1단계 - 키워드 매칭 (빠름, ~1ms):
+  - 키워드 히트 수 기반 confidence 산출
+  - confidence >= 0.5 → 이 결과 사용 (LLM 호출 안 함)
+
+2단계 - LLM 폴백 (정확, ~1-2초):
+  - 키워드 confidence < 0.5일 때만 호출
+  - Bedrock LLM에 구조화된 JSON 응답 요청
+  - 의도 유형, 신뢰도, 엔티티, 복잡도, 크로스도메인 여부 반환
+  - LLM 호출 실패 시 키워드 결과로 안전하게 폴백
+  - 모델: settings.intent_model_id (INTENT_LLM 환경변수, 미설정 시 RESPONSE_LLM)
+```
+
+### IntentClassifier 초기화
+```python
+class IntentClassifier:
+    def __init__(self, bedrock_client=None, model_id: str = "") -> None:
+        self._bedrock = bedrock_client  # LLM 폴백용
+        self._model_id = model_id       # settings.intent_model_id
+
+# PipelineOrchestrator에서:
+self._intent_clf = IntentClassifier(
+    bedrock_client=bedrock,
+    model_id=settings.intent_model_id,
+)
+```
 
 ### 의도 유형 (ETF 도메인 중심으로 시작)
 ```
@@ -230,6 +258,7 @@ etf_general      -> HYBRID     (폴백: 모든 소스 검색)
 - ETF 이름 패턴: "TIGER", "KODEX", "KBSTAR" 등 브랜드 + 키워드
 - 한국어 조사 제거 (`의/를/을/이/가/은/는/에/에서/으로/로/와/과/도/만` 등)
 - `original_query` 필드에 원본 질의를 보존 (에이전트 프롬프트 구성에 사용)
+- LLM 폴백 시 LLM이 추출한 엔티티도 병합 (기존 엔티티와 중복 제거)
 
 ### evidence 출력
 ```python
@@ -241,6 +270,7 @@ evidence = {
     "entities": [{"name": "TIGER 미국S&P500", "type": "product_name", "confidence": 0.9}],
     "matched_keywords": ["수수료"],
     "routing_reason": "수수료/보수 관련 키워드 감지 -> RDB_ONLY",
+    "classification_method": "keyword_matching",  # 또는 "llm_fallback"
 }
 ```
 
@@ -248,9 +278,10 @@ evidence = {
 - `backend/app/pipeline/intent_classifier.py`
 
 ### 검증
-- "TIGER 미국S&P500 수수료 얼마?" -> intent: etf_fee, plan: RDB_ONLY, entity: "TIGER 미국S&P500"
-- "이 ETF의 운용전략은?" -> intent: etf_strategy, plan: GRAPH
-- "TIGER 차이나 vs KODEX 차이나 비교" -> intent: etf_comparison, plan: HYBRID
+- "TIGER 미국S&P500 수수료 얼마?" -> keyword_matching, intent: etf_fee, plan: RDB_ONLY
+- "이 ETF의 운용전략은?" -> keyword_matching, intent: etf_strategy, plan: GRAPH
+- "TIGER 차이나 vs KODEX 차이나 비교" -> keyword_matching, intent: etf_comparison, plan: HYBRID
+- "이 상품에 장기 투자해도 안전한가요?" -> llm_fallback, intent: etf_risk, plan: HYBRID
 
 ---
 

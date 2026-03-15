@@ -47,7 +47,7 @@
 | Graph DB | Amazon Neptune (OpenCypher) | Lexical Graph 저장/탐색 |
 | Vector DB | Amazon OpenSearch Serverless | 한국어 형태소 분석(Nori) + kNN 벡터 검색 |
 | GraphRAG Build | AWS GraphRAG Toolkit | Lexical Graph 구축 (Data Pipeline 팀) |
-| LLM | Amazon Bedrock (Claude, Titan Embed) | 의도 분류, 답변 생성, 임베딩 |
+| LLM | Amazon Bedrock (Claude, Titan Embed) | 의도 분류(LLM 폴백), 에이전트 도구 선택, 답변 생성, 임베딩. 역할별 모델 분리 설정 가능 |
 | Infra | AWS CDK, EKS, ALB | 컨테이너 기반 배포 |
 
 ---

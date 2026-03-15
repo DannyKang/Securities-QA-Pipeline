@@ -53,10 +53,13 @@ class PipelineOrchestrator:
         self._security = SecurityFilter()
         self._glossary = GlossaryExpander()
         self._glossary.init()
-        self._intent_clf = IntentClassifier()
+        self._intent_clf = IntentClassifier(
+            bedrock_client=bedrock,
+            model_id=settings.intent_model_id,
+        )
         self._searcher = MultiSearcher(rdb, opensearch, neptune, embedding)
         self._fusioner = ResultFusioner()
-        self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding, model_id=settings.response_llm)
+        self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding, model_id=settings.agent_model_id)
         self._refiner = ContextRefiner()
         self._generator = AnswerGenerator(bedrock)
         self._validator = HallucinationValidator()
@@ -117,6 +120,7 @@ class PipelineOrchestrator:
         intent = self._intent_clf.classify(query, expanded.expanded)
         ms = _ms(t0)
         detail = f"intent={intent.type}, plan={intent.retrieval_plan.value}"
+        matched_kws = self._get_matched_keywords(intent.type, expanded.expanded)
         evidence_intent = {
             "intent_type": intent.type,
             "confidence": intent.confidence,
@@ -126,8 +130,9 @@ class PipelineOrchestrator:
                 {"name": e.name, "type": e.type, "confidence": e.confidence}
                 for e in intent.entities
             ],
-            "matched_keywords": self._get_matched_keywords(intent.type, expanded.expanded),
+            "matched_keywords": matched_kws,
             "routing_reason": self._get_routing_reason(intent.type, intent.retrieval_plan.value),
+            "classification_method": "llm_fallback" if (intent.confidence >= 0.5 and not matched_kws) else "keyword_matching",
         }
         events.append(StageEvent(stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent))
         yield SSEEvent("stage", stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent)

@@ -254,11 +254,26 @@ class AgentOrchestrator:
 ```python
 # pipeline/orchestrator.py에서:
 from app.config import settings
+
+# 의도 분류: LLM 폴백용 모델
+self._intent_clf = IntentClassifier(
+    bedrock_client=bedrock,
+    model_id=settings.intent_model_id,  # INTENT_LLM 또는 RESPONSE_LLM
+)
+
+# 에이전트: Strands Agent용 모델
 self._agent_orch = AgentOrchestrator(
     rdb, neptune, opensearch, embedding,
-    model_id=settings.response_llm,  # 에이전트 LLM 모델 ID
+    model_id=settings.agent_model_id,  # AGENT_LLM 또는 RESPONSE_LLM
 )
 ```
+
+### 모델 설정 해소 규칙
+```
+settings.agent_model_id  = AGENT_LLM  || RESPONSE_LLM
+settings.intent_model_id = INTENT_LLM || RESPONSE_LLM
+```
+모든 역할이 동일 모델을 사용하려면 `RESPONSE_LLM`만 설정하면 된다.
 
 ### 산출물
 - `backend/app/agents/orchestrator.py`

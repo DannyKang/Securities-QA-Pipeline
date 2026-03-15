@@ -1,7 +1,13 @@
-"""Stage 3 – Intent classification + data-source routing."""
+"""Stage 3 – Intent classification + data-source routing.
+
+Two-tier strategy:
+  1. Fast keyword matching for common patterns
+  2. LLM fallback via Bedrock for ambiguous/unmatched queries
+"""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
@@ -38,6 +44,9 @@ _INTENT_TO_PLAN: dict[str, RetrievalPlan] = {
     "etf_general": RetrievalPlan.HYBRID,
 }
 
+# Valid intent types for LLM response validation
+_VALID_INTENTS = set(_INTENT_KEYWORDS.keys())
+
 # --- ETF brand prefixes for entity extraction ---
 _ETF_BRANDS = [
     "TIGER", "KODEX", "KBSTAR", "ARIRANG", "HANARO", "SOL", "ACE",
@@ -47,15 +56,111 @@ _ETF_BRANDS = [
 # Korean particle removal (조사 제거)
 _PARTICLES = re.compile(r"(의|를|을|이|가|은|는|에|에서|으로|로|와|과|도|만|까지|부터|에게|한테)$")
 
+# --- LLM system prompt for intent classification ---
+_INTENT_SYSTEM_PROMPT = """당신은 증권 상품 질의를 분석하는 의도 분류 전문가입니다.
+사용자 질의를 분석하여 의도(intent)와 관련 엔티티를 추출하세요.
+
+## 의도 유형
+- etf_fee: 수수료, 보수, 비용 관련 질의
+- etf_performance: 수익률, 성과 관련 질의
+- etf_nav: 기준가, NAV, 순자산 관련 질의
+- etf_distribution: 배당, 분배금 관련 질의
+- etf_holdings: 보유종목, 구성종목, 포트폴리오 관련 질의
+- etf_overview: 상품 개요, 정보, 소개 관련 질의
+- etf_comparison: 상품 비교 관련 질의
+- etf_risk: 리스크, 위험, 변동성 관련 질의
+- etf_strategy: 운용전략, 투자전략, 섹터 관련 질의
+- etf_general: 위 카테고리에 해당하지 않는 일반 질의
+
+## 복잡도
+- simple: 단일 상품, 단일 의도
+- complex: 복수 상품 비교, 복합 질의
+
+## 응답 형식
+반드시 아래 JSON 형식으로만 응답하세요. 다른 텍스트는 포함하지 마세요.
+```json
+{
+  "intent_type": "etf_fee",
+  "confidence": 0.9,
+  "entities": [
+    {"name": "TIGER 미국S&P500", "type": "product_name"}
+  ],
+  "complexity": "simple",
+  "is_cross_domain": false,
+  "reasoning": "수수료 관련 키워드가 포함된 질의"
+}
+```"""
+
 
 class IntentClassifier:
-    """Keyword-based intent classifier with entity extraction."""
+    """Two-tier intent classifier: keyword matching + LLM fallback."""
+
+    def __init__(self, bedrock_client: Any = None, model_id: str = "") -> None:
+        self._bedrock = bedrock_client
+        self._model_id = model_id
 
     def classify(self, query: str, expanded_query: str = "") -> Intent:
         text = expanded_query or query
         lower = text.lower()
 
-        # 1. Intent classification by keyword matching
+        # 1. Keyword matching (fast path)
+        intent_type, best_confidence = self._keyword_classify(lower)
+
+        # 2. LLM fallback if keyword matching is weak
+        llm_used = False
+        if best_confidence < 0.5 and self._bedrock and self._bedrock.available:
+            llm_result = self._llm_classify(query)
+            if llm_result:
+                intent_type = llm_result["intent_type"]
+                best_confidence = llm_result["confidence"]
+                llm_used = True
+                logger.info(
+                    "LLM intent classification: type=%s, confidence=%.2f",
+                    intent_type, best_confidence,
+                )
+
+        # 3. Entity extraction
+        entities = self._extract_entities(query)
+
+        # Merge LLM-extracted entities if available
+        if llm_used and llm_result and llm_result.get("entities"):
+            existing_names = {e.name for e in entities}
+            for ent in llm_result["entities"]:
+                if ent["name"] not in existing_names:
+                    entities.append(
+                        Entity(
+                            name=ent["name"],
+                            type=ent.get("type", "product_name"),
+                            value=ent["name"],
+                            confidence=0.8,
+                        )
+                    )
+
+        # 4. Complexity / cross-domain
+        is_comparison = intent_type == "etf_comparison"
+        is_cross_domain = llm_result.get("is_cross_domain", False) if llm_used and llm_result else False
+        complexity = llm_result.get("complexity", "simple") if llm_used and llm_result else (
+            "complex" if is_comparison or len(entities) > 1 else "simple"
+        )
+
+        return Intent(
+            type=intent_type,
+            confidence=best_confidence if best_confidence > 0 else 0.3,
+            original_query=query,
+            domains=["etf"],
+            entities=entities,
+            complexity=complexity,
+            is_cross_domain=is_cross_domain,
+            retrieval_plan=_INTENT_TO_PLAN.get(intent_type, RetrievalPlan.HYBRID),
+        )
+
+    # ------------------------------------------------------------------
+    # Keyword-based classification
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _keyword_classify(lower: str) -> tuple[str, float]:
+        """Classify intent by keyword matching. Returns (intent_type, confidence)."""
         intent_type = "etf_general"
         best_confidence = 0.0
         for itype, keywords in _INTENT_KEYWORDS.items():
@@ -67,25 +172,76 @@ class IntentClassifier:
                 if conf > best_confidence:
                     best_confidence = conf
                     intent_type = itype
+        return intent_type, best_confidence
 
-        # 2. Entity extraction
-        entities = self._extract_entities(query)
+    # ------------------------------------------------------------------
+    # LLM-based classification (fallback)
+    # ------------------------------------------------------------------
 
-        # 3. Complexity / cross-domain
-        is_comparison = intent_type == "etf_comparison"
-        complexity = "complex" if is_comparison or len(entities) > 1 else "simple"
+    def _llm_classify(self, query: str) -> dict[str, Any] | None:
+        """Use Bedrock LLM to classify intent when keyword matching fails."""
+        try:
+            messages = [{"role": "user", "content": f"다음 질의를 분석해 주세요:\n\n{query}"}]
+            response = self._bedrock.invoke(
+                model_id=self._model_id,
+                messages=messages,
+                system=_INTENT_SYSTEM_PROMPT,
+                max_tokens=500,
+                temperature=0.0,
+            )
 
-        return Intent(
-            type=intent_type,
-            confidence=best_confidence if best_confidence > 0 else 0.3,
-            original_query=query,
-            domains=["etf"],
-            entities=entities,
-            complexity=complexity,
-            is_cross_domain=False,
-            retrieval_plan=_INTENT_TO_PLAN.get(intent_type, RetrievalPlan.HYBRID),
-        )
+            # Extract text content from Bedrock response
+            text = ""
+            if isinstance(response, dict):
+                content = response.get("output", {}).get("message", {}).get("content", [])
+                for block in content:
+                    if isinstance(block, dict) and block.get("text"):
+                        text = block["text"]
+                        break
+                if not text:
+                    text = str(response)
 
+            # Parse JSON from response (handle markdown code blocks)
+            text = text.strip()
+            if "```json" in text:
+                text = text.split("```json")[1].split("```")[0].strip()
+            elif "```" in text:
+                text = text.split("```")[1].split("```")[0].strip()
+
+            parsed = json.loads(text)
+
+            # Validate intent type
+            intent_type = parsed.get("intent_type", "etf_general")
+            if intent_type not in _VALID_INTENTS:
+                intent_type = "etf_general"
+
+            confidence = float(parsed.get("confidence", 0.7))
+            entities = parsed.get("entities", [])
+
+            # Validate entities structure
+            validated_entities = []
+            for ent in entities:
+                if isinstance(ent, dict) and ent.get("name"):
+                    validated_entities.append({
+                        "name": ent["name"],
+                        "type": ent.get("type", "product_name"),
+                    })
+
+            return {
+                "intent_type": intent_type,
+                "confidence": confidence,
+                "entities": validated_entities,
+                "complexity": parsed.get("complexity", "simple"),
+                "is_cross_domain": parsed.get("is_cross_domain", False),
+                "reasoning": parsed.get("reasoning", ""),
+            }
+
+        except Exception:
+            logger.warning("LLM intent classification failed, using keyword fallback", exc_info=True)
+            return None
+
+    # ------------------------------------------------------------------
+    # Entity extraction
     # ------------------------------------------------------------------
 
     @staticmethod

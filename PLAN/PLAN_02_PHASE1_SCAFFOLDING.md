@@ -52,7 +52,9 @@ strands-agents-tools >= 0.1   # Strands 기본 도구
 | GRAPH_STORE_READER | str | Neptune Reader 엔드포인트 | GRAPH_STORE |
 | VECTOR_STORE | str | OpenSearch AOSS 엔드포인트 | - |
 | AWS_REGION | str | AWS 리전 | ap-northeast-2 |
-| RESPONSE_LLM | str | 응답용 LLM 모델 ID | apac.anthropic.claude-sonnet-4-20250514-v1:0 |
+| RESPONSE_LLM | str | 답변 생성용 LLM 모델 ID (기본 폴백) | apac.anthropic.claude-sonnet-4-20250514-v1:0 |
+| AGENT_LLM | str | Strands Agent용 LLM 모델 ID | (비면 RESPONSE_LLM 사용) |
+| INTENT_LLM | str | 의도 분류 LLM 폴백용 모델 ID | (비면 RESPONSE_LLM 사용) |
 | EMBEDDING_MODEL | str | 임베딩 모델 ID | amazon.titan-embed-text-v2:0 |
 | EMBEDDING_DIMENSION | int | 임베딩 벡터 차원 | 1024 |
 | EMBEDDING_CACHE_SIZE | int | LRU 캐시 크기 | 256 |
