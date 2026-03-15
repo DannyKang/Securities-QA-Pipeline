@@ -173,14 +173,17 @@
 - **채권 에이전트**: 채권/신용평가 관련 그래프 탐색 및 데이터 수집
 
 #### AWS Strands Agents SDK 활용
-- 각 도메인 에이전트를 Strands Agent로 구현한다
-- 에이전트는 다음 도구(Tool)를 사용할 수 있다:
-  - **RDB 조회 도구**: SQL 쿼리로 마스터 데이터 조회
-  - **그래프 탐색 도구**: OpenCypher 쿼리로 Lexical Graph 탐색
-  - **벡터 검색 도구**: OpenSearch kNN 검색
-  - **키워드 검색 도구**: OpenSearch BM25 검색
-- 에이전트는 의도와 검색 결과를 바탕으로 **필요한 도구를 자율적으로 선택**하여 추가 정보를 수집한다
-- Strands SDK의 오케스트레이션 기능을 활용하여 에이전트 간 조율한다
+- 각 도메인 에이전트를 `strands.Agent`로 구현한다
+- 도구는 `@tool` 데코레이터로 정의하며, 클라이언트 의존성은 closure를 통해 주입한다
+- 도구 팩토리(`tool_factory.py`)가 4개 도구와 `ResultCollector`를 생성한다:
+  - **query_rdb**: 상품명으로 RDB 마스터 데이터 조회 (Source of Truth)
+  - **traverse_graph**: 엔티티명으로 Neptune Lexical Graph 탐색
+  - **search_vectors**: OpenSearch kNN 의미적 유사도 검색
+  - **search_keywords**: OpenSearch BM25 키워드 검색
+- 에이전트는 의도와 검색 결과를 바탕으로 **LLM이 자율적으로 도구를 선택**하여 추가 정보를 수집한다
+- 에이전트는 도구 체이닝을 수행할 수 있다 (예: traverse_graph로 상품 발견 → query_rdb로 상세 조회)
+- `ResultCollector`가 도구 호출 결과(서브그래프, RDB 데이터, 실행 쿼리)를 구조화하여 수집한다
+- 에이전트 오케스트레이터가 도메인별 라우팅을 수행한다
 
 #### 에이전트 라우팅
 - 단일 도메인 의도: 해당 도메인 에이전트 1개만 실행
@@ -273,10 +276,11 @@
 파이프라인 실행 중 각 단계의 진행 상황을 실시간으로 Frontend에 전달한다.
 
 이벤트 종류:
-- **stage**: 파이프라인 단계 진행 정보 (단계명, 상태, 소요시간, 상세정보)
-- **agent**: 사용된 에이전트 이름
+- **stage**: 파이프라인 단계 진행 정보 (단계명, 상태, 소요시간, 상세정보, **evidence**)
+  - `evidence` 필드는 각 단계의 의사결정 근거를 구조화된 dict로 제공한다
+- **agent**: 사용된 에이전트 이름, 도구 목록
 - **answer_chunk**: 답변 텍스트 조각 (LLM 스트리밍 토큰)
-- **done**: 최종 메타데이터 (출처 목록, 서브그래프, 검증 결과, 사용된 데이터 소스 정보)
+- **done**: 최종 메타데이터 (출처 목록, 서브그래프, 검증 결과, 사용된 데이터 소스, **stage_events**, **executed_queries**)
 
 ### 9.2 전달 순서
 
@@ -310,7 +314,7 @@ Backend API는 SSE(Server-Sent Events) 형식으로 응답한다.
 - 설정은 앱 시작 시 1회 로드하며, 런타임 변경은 지원하지 않는다
 
 ### 10.4 앱 생명주기
-- 시작 시: 모든 클라이언트(RDB, Graph DB, Vector DB, LLM 등) 연결을 초기화하고, Strands Agent와 파이프라인 컴포넌트를 조립한다
+- 시작 시: 모든 클라이언트(RDB, Graph DB, Vector DB, LLM 등) 연결을 초기화한다. Strands Agent는 요청별로 생성된다 (도구 팩토리는 PipelineOrchestrator 초기화 시 생성)
 - 종료 시: DB 연결을 정리한다
 - CORS: 모든 Origin 허용 (개발 편의)
 

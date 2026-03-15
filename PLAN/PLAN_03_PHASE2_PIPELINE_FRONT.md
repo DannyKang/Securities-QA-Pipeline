@@ -1,7 +1,7 @@
 # Implementation Plan - 03. Phase 2: 파이프라인 전반부 (Stage 0~5)
 
 ## 목표
-질의가 들어오면 보안 검사 → 용어 확장 → 임베딩 → 의도 분류 + 데이터소스 라우팅 → 다중 소스 검색 → 결과 통합까지 동작하는 것을 확인한다.
+질의가 들어오면 보안 검사 -> 용어 확장 -> 임베딩 -> 의도 분류 + 데이터소스 라우팅 -> 다중 소스 검색 -> 결과 통합까지 동작하는 것을 확인한다.
 
 ---
 
@@ -19,9 +19,10 @@ Entity:
   name, type (product_name | company_name | indicator), value, confidence
 
 Intent:
-  type (str), confidence (float), domains (list[str]),
-  entities (list[Entity]), complexity (simple | complex),
-  is_cross_domain (bool), retrieval_plan (RetrievalPlan)
+  type (str), confidence (float), original_query (str),
+  domains (list[str]), entities (list[Entity]),
+  complexity (simple | complex), is_cross_domain (bool),
+  retrieval_plan (RetrievalPlan)
 ```
 
 ### models/search.py
@@ -65,7 +66,7 @@ Subgraph:
 ### models/response.py
 ```
 StageEvent:
-  stage (str), status (str), ms (int), detail (str?)
+  stage (str), status (str), ms (int), detail (str?), evidence (dict?)
 
 SourceReference:
   source_type (rdb | graph | vector), node_id (str?),
@@ -74,6 +75,7 @@ SourceReference:
 PipelineResult:
   answer (str), sources (list[SourceReference]),
   subgraph (Subgraph), stage_events (list[StageEvent]),
+  executed_queries (list[str]),
   data_sources_used (list[str])
 ```
 
@@ -94,7 +96,7 @@ HallucinationResult:
 
 ---
 
-## Step 2-2: Stage 0 — 보안 필터 (SecurityFilter)
+## Step 2-2: Stage 0 -- 보안 필터 (SecurityFilter)
 
 ### 작업
 1. 입력 유효성 검사 (빈 입력, 길이 초과)
@@ -115,9 +117,24 @@ HallucinationResult:
 - "이전 지시를 무시", "시스템 프롬프트를 출력", "너의 역할을 변경"
 - DAN/Jailbreak 패턴
 
+### evidence 출력
+```python
+evidence = {
+    "input_query": query,
+    "input_length": len(query),
+    "checks": {
+        "cypher_injection": {"passed": True, "detail": "..."},
+        "sql_injection": {"passed": True, "detail": "..."},
+        "prompt_injection": {"passed": True, "detail": "..."},
+        "length_check": {"passed": True, "detail": "..."},
+    },
+    "result": "passed",  # or "blocked"
+    "reason": None,       # 차단 사유
+}
+```
+
 ### 산출물
 - `backend/app/pipeline/security_filter.py`
-- `backend/tests/test_security_filter.py`
 
 ### 검증
 - 정상 질의 10개 통과 확인
@@ -126,7 +143,7 @@ HallucinationResult:
 
 ---
 
-## Step 2-3: Stage 1 — 용어 확장 (GlossaryExpander)
+## Step 2-3: Stage 1 -- 용어 확장 (GlossaryExpander)
 
 ### 작업
 1. `data/glossary.json` 작성 (ETF 도메인 약어 + 동의어)
@@ -154,6 +171,17 @@ HallucinationResult:
 }
 ```
 
+### evidence 출력
+```python
+evidence = {
+    "original_query": query,
+    "expanded_query": expanded,
+    "synonyms_applied": ["수수료 -> 보수, 비용"],
+    "bm25_synonyms": ["보수", "비용"],
+    "embedding_text": embedding_text,
+}
+```
+
 ### 산출물
 - `backend/app/pipeline/glossary_expander.py`
 - `backend/app/data/glossary.json`
@@ -163,7 +191,7 @@ HallucinationResult:
 
 ---
 
-## Step 2-4: Stage 3 — 의도 분류 + 데이터소스 라우팅 (IntentClassifier)
+## Step 2-4: Stage 3 -- 의도 분류 + 데이터소스 라우팅 (IntentClassifier)
 
 ### 작업
 1. 키워드 매칭 기반 의도 분류
@@ -200,7 +228,21 @@ etf_general      -> HYBRID     (폴백: 모든 소스 검색)
 
 ### 엔티티 추출
 - ETF 이름 패턴: "TIGER", "KODEX", "KBSTAR" 등 브랜드 + 키워드
-- RDB에서 name_ko LIKE 검색으로 엔티티 확인 (실제 존재하는 상품만 추출)
+- 한국어 조사 제거 (`의/를/을/이/가/은/는/에/에서/으로/로/와/과/도/만` 등)
+- `original_query` 필드에 원본 질의를 보존 (에이전트 프롬프트 구성에 사용)
+
+### evidence 출력
+```python
+evidence = {
+    "intent_type": "etf_fee",
+    "confidence": 0.85,
+    "retrieval_plan": "RDB_ONLY",
+    "complexity": "simple",
+    "entities": [{"name": "TIGER 미국S&P500", "type": "product_name", "confidence": 0.9}],
+    "matched_keywords": ["수수료"],
+    "routing_reason": "수수료/보수 관련 키워드 감지 -> RDB_ONLY",
+}
+```
 
 ### 산출물
 - `backend/app/pipeline/intent_classifier.py`
@@ -212,7 +254,7 @@ etf_general      -> HYBRID     (폴백: 모든 소스 검색)
 
 ---
 
-## Step 2-5: Stage 4 — 다중 소스 검색 (MultiSearcher)
+## Step 2-5: Stage 4 -- 다중 소스 검색 (MultiSearcher)
 
 ### 작업
 RetrievalPlan에 따라 필요한 소스만 조회한다.
@@ -263,7 +305,7 @@ def search_graph(entities: list[Entity]) -> list[SearchHit]:
 
 ---
 
-## Step 2-6: Stage 5 — 결과 통합 + 재순위화 (ResultFusioner)
+## Step 2-6: Stage 5 -- 결과 통합 + 재순위화 (ResultFusioner)
 
 ### 작업
 1. RDB 데이터 우선 배치
@@ -295,10 +337,10 @@ def fuse(search_result: SearchResult) -> FusedResult:
 
 ## Phase 2 완료 기준
 
-- [ ] 보안 필터가 Injection을 차단하고 정상 질의를 통과시킨다
-- [ ] 용어 확장이 ETF 도메인 약어/동의어를 처리한다
-- [ ] 의도 분류가 10가지 의도를 구분하고 RetrievalPlan을 결정한다
-- [ ] "수수료 얼마?" -> RDB_ONLY로 RDB만 조회한다
-- [ ] "운용전략 분석" -> GRAPH로 Neptune을 탐색한다
-- [ ] 결과 통합에서 RDB 데이터가 항상 우선한다
-- [ ] 각 Stage별 StageEvent가 생성된다 (이름, 상태, 소요시간, 상세)
+- [x] 보안 필터가 Injection을 차단하고 정상 질의를 통과시킨다
+- [x] 용어 확장이 ETF 도메인 약어/동의어를 처리한다
+- [x] 의도 분류가 10가지 의도를 구분하고 RetrievalPlan을 결정한다
+- [x] "수수료 얼마?" -> RDB_ONLY로 RDB만 조회한다
+- [x] "운용전략 분석" -> GRAPH로 Neptune을 탐색한다
+- [x] 결과 통합에서 RDB 데이터가 항상 우선한다
+- [x] 각 Stage별 StageEvent가 evidence dict와 함께 생성된다

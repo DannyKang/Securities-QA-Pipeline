@@ -26,7 +26,7 @@ Build Pipeline(aos-neptune)이 이미 구축한 인프라를 활용하여 QA Pip
 | **Phase 2** | 파이프라인 전반부 (Stage 0~5) | 보안필터, 용어확장, 임베딩, 의도분류+라우팅, 다중소스검색, 결과통합 | Phase 1 |
 | **Phase 3** | Strands Agent + 그래프 탐색 (Stage 6~7) | 도메인 에이전트, Lexical Graph 탐색, 컨텍스트 정제 | Phase 2 |
 | **Phase 4** | 답변 생성 + 검증 + 스트리밍 (Stage 8~9) | LLM 답변생성, 환각검증, SSE 스트리밍, Chat API | Phase 3 |
-| **Phase 5** | Frontend UI | 채팅 UI, 그래프 시각화, 파이프라인 탐색기 | Phase 4 |
+| **Phase 5** | Frontend UI | 채팅 UI, 그래프 시각화, 파이프라인 탐색기, 쿼리 뷰어 | Phase 4 |
 
 ---
 
@@ -40,6 +40,7 @@ Build Pipeline(aos-neptune)이 이미 구축한 인프라를 활용하여 QA Pip
 - **Neptune 접근**: Writer/Reader 분리, HTTPS + IAM SigV4 인증
 - **Aurora 접근**: Writer/Reader 분리, IAM 인증 또는 Secrets Manager
 - **OpenSearch 접근**: AOSS IAM 인증, VPC 엔드포인트 필요
+- **Python 런타임**: Python 3.11 (strands-agents >= 1.0 requires Python >= 3.10)
 
 ### 공유 설정 (aos-neptune config.yaml 기준)
 ```
@@ -85,13 +86,9 @@ ontology-securities-v2/
 │   │   │   └── hallucination_validator.py  # Stage 9
 │   │   ├── agents/
 │   │   │   ├── etf_agent.py           # ETF Strands Agent
-│   │   │   ├── fund_agent.py          # 펀드 Strands Agent
-│   │   │   ├── bond_agent.py          # 채권 Strands Agent
-│   │   │   └── tools/                 # Agent 도구(Tool)
-│   │   │       ├── rdb_tool.py        # SQL 조회
-│   │   │       ├── graph_tool.py      # OpenCypher 탐색
-│   │   │       ├── vector_tool.py     # kNN 검색
-│   │   │       └── keyword_tool.py    # BM25 검색
+│   │   │   ├── orchestrator.py        # Agent 오케스트레이터
+│   │   │   └── tools/
+│   │   │       └── tool_factory.py    # @tool 팩토리 (closure 기반 클라이언트 주입)
 │   │   ├── models/
 │   │   │   ├── intent.py              # 의도, 엔티티, 라우팅
 │   │   │   ├── search.py              # 검색 결과
@@ -108,10 +105,15 @@ ontology-securities-v2/
 │   │   ├── page.tsx                   # 메인 페이지
 │   │   ├── layout.tsx                 # 루트 레이아웃
 │   │   ├── globals.css
-│   │   └── api/chat/route.ts          # Backend 브릿지
+│   │   └── api/chat/route.ts          # Backend 브릿지 (직접 SSE 파싱)
 │   ├── components/
 │   │   ├── chat/                      # 채팅 컴포넌트
 │   │   ├── graph/                     # 그래프 시각화
+│   │   │   ├── graph-visualizer.tsx   # Cytoscape.js 렌더러
+│   │   │   ├── pipeline-explorer.tsx  # 파이프라인 탐색기
+│   │   │   ├── pipeline-track.tsx     # 단계 배지 트랙
+│   │   │   ├── stage-detail.tsx       # 단계별 evidence 상세
+│   │   │   └── query-viewer.tsx       # Agent 실행 쿼리 뷰어
 │   │   └── ui/                        # 공통 UI
 │   ├── lib/
 │   │   ├── types.ts                   # 타입 정의

@@ -13,7 +13,7 @@ Backend/Frontend 프로젝트 뼈대를 생성하고, 모든 외부 서비스 �
 
 ### pyproject.toml 핵심 의존성
 ```
-python >= 3.9  # 주의: strands-agents 라이브러리는 3.10+ 필요
+python >= 3.10  # strands-agents 라이브러리가 3.10+ 필요, 런타임은 3.11 사용
 fastapi
 uvicorn[standard]
 pydantic >= 2.0
@@ -23,9 +23,8 @@ psycopg2-binary
 boto3
 opensearch-py
 requests
-strands-agents             # AWS Strands Agents SDK
-strands-agents-tools       # Strands 기본 도구
-graphrag-toolkit-lexical-graph  # GraphRAG Toolkit (쿼리용)
+strands-agents >= 1.0         # AWS Strands Agents SDK
+strands-agents-tools >= 0.1   # Strands 기본 도구
 ```
 
 ### 산출물
@@ -33,7 +32,7 @@ graphrag-toolkit-lexical-graph  # GraphRAG Toolkit (쿼리용)
 - `backend/app/__init__.py`
 
 ### 검증
-- `pip install -e .` 성공
+- `python3.11 -m pip install -e .` 성공
 
 ---
 
@@ -238,7 +237,7 @@ class EmbeddingClient:
 - `backend/app/api/health.py`
 
 ### 검증
-- `uvicorn app.main:app --port 8000` 기동 성공
+- `python3.11 -m uvicorn app.main:app --port 8000` 기동 성공
 - `GET /` -> `{"status": "ok"}` 응답 확인
 
 ---
@@ -271,9 +270,9 @@ tailwindcss-animate             # 애니메이션
 
 ## Phase 1 완료 기준
 
-- [ ] Backend가 포트 8000에서 기동되고 헬스체크가 응답한다
-- [ ] RDB에서 ETF 상품 데이터를 조회할 수 있다
-- [ ] Neptune에서 OpenCypher 쿼리를 실행하고 노드/엣지 통계를 확인할 수 있다
-- [ ] OpenSearch에서 chunk 인덱스에 kNN/BM25 검색이 동작한다
-- [ ] Bedrock에서 LLM 호출과 임베딩 생성이 동작한다
-- [ ] Frontend가 포트 3000에서 기동된다
+- [x] Backend가 포트 8000에서 기동되고 헬스체크가 응답한다
+- [x] RDB에서 ETF 상품 데이터를 조회할 수 있다
+- [x] Neptune에서 OpenCypher 쿼리를 실행하고 노드/엣지 통계를 확인할 수 있다
+- [x] OpenSearch에서 chunk 인덱스에 kNN/BM25 검색이 동작한다
+- [x] Bedrock에서 LLM 호출과 임베딩 생성이 동작한다
+- [x] Frontend가 포트 3000에서 기동된다

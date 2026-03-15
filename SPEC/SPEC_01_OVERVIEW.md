@@ -39,10 +39,10 @@
 
 | 레이어 | 기술 | 비고 |
 |--------|------|------|
-| Frontend | Next.js (App Router), React, TypeScript | Vercel AI SDK로 SSE 처리 |
-| Frontend 시각화 | Cytoscape.js | 그래프 시각화 + 애니메이션 |
-| Backend | FastAPI, Python 3.12+ | Pydantic v2로 데이터 모델링 |
-| Backend Agent | AWS Strands Agents SDK | 도메인별 에이전트 구현 및 오케스트레이션 |
+| Frontend | Next.js (App Router), React, TypeScript | 직접 SSE 파싱으로 실시간 스트리밍 처리 |
+| Frontend 시각화 | Cytoscape.js (react-cytoscapejs) | 그래프 시각화 (fcose 레이아웃) |
+| Backend | FastAPI, Python 3.10+ | Pydantic v2로 데이터 모델링, Python 3.11 런타임 |
+| Backend Agent | AWS Strands Agents SDK (strands-agents >= 1.0) | LLM 기반 자율 도구 선택, @tool 데코레이터 |
 | RDB | Amazon Aurora PostgreSQL | 상품 마스터 데이터 (Source of Truth) |
 | Graph DB | Amazon Neptune (OpenCypher) | Lexical Graph 저장/탐색 |
 | Vector DB | Amazon OpenSearch Serverless | 한국어 형태소 분석(Nori) + kNN 벡터 검색 |

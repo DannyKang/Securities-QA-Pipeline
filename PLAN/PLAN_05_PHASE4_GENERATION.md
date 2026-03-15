@@ -5,7 +5,7 @@
 
 ---
 
-## Step 4-1: Stage 8 — 답변 생성 (AnswerGenerator)
+## Step 4-1: Stage 8 -- 답변 생성 (AnswerGenerator)
 
 ### 작업
 정제된 컨텍스트(RDB 데이터 + 서브그래프 + 텍스트 청크)를 기반으로 LLM이 한국어 답변을 생성한다.
@@ -62,7 +62,7 @@ async def generate(refined: RefinedContext, intent: Intent) -> AsyncGenerator[st
 
 ---
 
-## Step 4-2: Stage 9 — 환각 검증 (HallucinationValidator)
+## Step 4-2: Stage 9 -- 환각 검증 (HallucinationValidator)
 
 ### 작업
 생성된 답변이 컨텍스트 데이터에 충실한지 다계층 검증을 수행한다.
@@ -135,7 +135,7 @@ def validate(answer: str, refined: RefinedContext, agent_results: list[AgentResu
 ## Step 4-3: 파이프라인 오케스트레이터
 
 ### 작업
-Stage 0~9를 순차 실행하고 각 단계별 StageEvent를 생성하는 오케스트레이터를 구현한다.
+Stage 0~9를 순차 실행하고 각 단계별 StageEvent(evidence 포함)를 생성하는 오케스트레이터를 구현한다.
 
 ### 실행 흐름
 ```python
@@ -166,7 +166,7 @@ async def run(query: str, user_id: str) -> AsyncGenerator[SSEEvent, None]:
     # Stage 7: ContextRefiner
     #   -> 컨텍스트 병합 + 정제
 
-    # 여기까지 각 Stage 완료 시 StageEvent를 SSE로 전송
+    # 여기까지 각 Stage 완료 시 StageEvent(evidence 포함)를 SSE로 전송
 
     # Stage 8: AnswerGenerator (스트리밍)
     #   -> 토큰 단위 SSE 전송
@@ -175,7 +175,7 @@ async def run(query: str, user_id: str) -> AsyncGenerator[SSEEvent, None]:
     #   -> 검증 결과 포함한 done 이벤트 전송
 ```
 
-### StageEvent 생성
+### StageEvent 생성 (evidence 포함)
 ```python
 # 각 Stage 실행 시:
 start_time = time.monotonic()
@@ -186,7 +186,15 @@ event = StageEvent(
     stage="intent_routing",
     status="done",  # done | blocked | fail
     ms=elapsed_ms,
-    detail="intent=etf_fee, plan=RDB_ONLY"
+    detail="intent=etf_fee, plan=RDB_ONLY",
+    evidence={
+        "intent_type": "etf_fee",
+        "confidence": 0.85,
+        "retrieval_plan": "RDB_ONLY",
+        "entities": [...],
+        "matched_keywords": ["수수료"],
+        "routing_reason": "수수료/보수 관련 키워드 감지 -> RDB_ONLY",
+    },
 )
 ```
 
@@ -196,7 +204,7 @@ event = StageEvent(
 ### 검증
 - 10개 Stage가 순차 실행됨
 - Security 차단 시 Stage 0 이후 중단
-- 각 StageEvent에 stage명, 상태, 소요시간이 포함됨
+- 각 StageEvent에 stage명, 상태, 소요시간, evidence dict가 포함됨
 
 ---
 
@@ -219,30 +227,30 @@ event = StageEvent(
 
 ### SSE 이벤트 형식
 ```
-# 1. Stage 이벤트 (사전 처리 단계)
-data: {"type": "stage", "stage": "security", "status": "done", "ms": 5, "detail": "passed"}
+# 1. Stage 이벤트 (사전 처리 단계, evidence 포함)
+data: {"type": "stage", "stage": "security", "status": "done", "ms": 5, "detail": "passed", "evidence": {...}}
 
-data: {"type": "stage", "stage": "intent_routing", "status": "done", "ms": 120, "detail": "intent=etf_fee, plan=RDB_ONLY"}
+data: {"type": "stage", "stage": "intent_routing", "status": "done", "ms": 120, "detail": "intent=etf_fee, plan=RDB_ONLY", "evidence": {...}}
 
 # 2. Agent 이벤트
-data: {"type": "agent", "name": "etf_agent", "tools_used": ["query_rdb"]}
+data: {"type": "agent", "name": "etf_agent", "tools_used": ["query_rdb", "traverse_graph"]}
 
 # 3. 답변 토큰 스트리밍
 data: {"type": "answer_chunk", "text": "TIGER "}
 data: {"type": "answer_chunk", "text": "미국S&P500의 "}
 data: {"type": "answer_chunk", "text": "총보수비율은 "}
 
-# 4. 완료 이벤트
-data: {"type": "done", "sources": [...], "subgraph": {...}, "validation": {...}, "data_sources_used": ["rdb"]}
+# 4. 완료 이벤트 (stage_events, executed_queries 포함)
+data: {"type": "done", "sources": [...], "subgraph": {...}, "validation": {...}, "data_sources_used": ["rdb"], "stage_events": [...], "executed_queries": [...]}
 ```
 
 ### 전달 순서
-1. Stage 0~7 이벤트 (각 Stage 완료 시)
+1. Stage 0~7 이벤트 (각 Stage 완료 시, evidence dict 포함)
 2. Agent 이벤트 (사용된 에이전트 정보)
 3. answer_chunk (토큰 단위 스트리밍)
 4. Stage 8 (generate) 완료 이벤트
 5. Stage 9 (verify) 완료 이벤트
-6. done 이벤트 (최종 메타데이터)
+6. done 이벤트 (최종 메타데이터: sources, subgraph, validation, stage_events, executed_queries)
 
 ### API 구현
 ```python
@@ -266,20 +274,21 @@ async def chat(request: ChatRequest):
 
 ### 검증
 - `curl -N -X POST http://localhost:8000/v1/chat` 로 SSE 스트림 수신 확인
+- Stage 이벤트에 evidence dict가 포함됨
 - Stage 이벤트 -> Agent 이벤트 -> 답변 토큰 -> done 이벤트 순서 확인
-- 답변 텍스트에서 LLM 인용 태그가 제거된 상태로 전달
+- done 이벤트에 stage_events와 executed_queries가 포함됨
 - 에러 시 안내 메시지가 SSE로 전달
 
 ---
 
 ## Phase 4 완료 기준
 
-- [ ] LLM이 RDB 데이터를 정확하게 인용한 한국어 답변을 생성한다
-- [ ] 답변이 토큰 단위로 스트리밍 전달된다
-- [ ] 환각 검증에서 RDB 기반 답변이 가장 높은 신뢰도를 받는다
-- [ ] RDB 수치와 답변 내 수치 불일치 시 검증 점수가 하락한다
-- [ ] 검증 에러 시 답변은 반환되고 검증 상태는 "skipped"이다
-- [ ] SSE 이벤트 순서가 정확하다: stage -> agent -> answer_chunk -> done
-- [ ] POST /v1/chat API가 정상 동작한다
-- [ ] 10-Stage 오케스트레이터가 전체 파이프라인을 순차 실행한다
-- [ ] Security 차단 시 이후 단계가 실행되지 않는다
+- [x] LLM이 RDB 데이터를 정확하게 인용한 한국어 답변을 생성한다
+- [x] 답변이 토큰 단위로 스트리밍 전달된다
+- [x] 환각 검증에서 RDB 기반 답변이 가장 높은 신뢰도를 받는다
+- [x] RDB 수치와 답변 내 수치 불일치 시 검증 점수가 하락한다
+- [x] 검증 에러 시 답변은 반환되고 검증 상태는 "skipped"이다
+- [x] SSE 이벤트 순서가 정확하다: stage(+evidence) -> agent -> answer_chunk -> done(+stage_events+executed_queries)
+- [x] POST /v1/chat API가 정상 동작한다
+- [x] 10-Stage 오케스트레이터가 전체 파이프라인을 순차 실행한다
+- [x] Security 차단 시 이후 단계가 실행되지 않는다

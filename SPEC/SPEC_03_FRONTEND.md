@@ -21,8 +21,9 @@
 |------|------|--------|
 | 시나리오 ID | 현재 실행 중인 테스트 시나리오 | 없음 |
 | 활성 서브그래프 | 현재 표시 중인 그래프 데이터 (노드 + 엣지) | 빈 그래프 |
-| 파이프라인 스테이지 | 현재 파이프라인 실행 단계 목록 | 빈 배열 |
-| 우측 패널 탭 | 그래프 뷰 / 파이프라인 뷰 선택 | 그래프 |
+| 파이프라인 스테이지 | 현재 파이프라인 실행 단계 목록 (evidence 포함) | 빈 배열 |
+| 실행된 쿼리 | Agent가 실행한 OpenCypher 쿼리 목록 | 빈 배열 |
+| 우측 패널 탭 | 그래프 뷰 / 파이프라인 뷰 / 쿼리 뷰 선택 | 그래프 |
 
 ### 13.2 상태 리셋 규칙
 - 사용자가 변경되면 서브그래프, 파이프라인 스테이지, 우측 탭 등 모든 데이터를 초기화한다
@@ -96,9 +97,10 @@
 
 ### 16.1 그래프 패널
 
-우측 패널에 2개 탭을 제공한다:
+우측 패널에 3개 탭을 제공한다:
 - **Knowledge Graph 탭**: 서브그래프 시각화
-- **Pipeline Explorer 탭**: 파이프라인 단계 상세 조회
+- **Pipeline Explorer 탭**: 파이프라인 단계 상세 조회 (evidence 포함)
+- **Queries 탭**: Agent가 실행한 OpenCypher 쿼리 목록 조회
 
 ### 16.2 그래프 시각화기 (Graph Visualizer)
 
@@ -109,9 +111,11 @@
 - 서브그래프가 변경될 때 그래프를 새로 렌더링한다
 
 **노드 스타일링**:
-- Lexical Graph 계층별 구분: Source(문서), Chunk(텍스트), Entity(엔티티), Topic(토픽)
-- 도메인별 색상 계열 (ETF, 펀드, 채권)
+- Neptune Lexical Graph 계층별 구분: `__Source__`, `__Chunk__`, `__Entity__`, `__Topic__`, `__Statement__`, `__Fact__`
+- 노드 라벨은 `value` → `name` → `content` → `class` → `labels` 순서로 폴백 표시한다
+- `__` 접두/접미사를 제거하여 사용자 친화적 라벨로 표시한다 (예: `__Entity__` → `Entity`)
 - 각 노드 타입별 고유 색상과 형태(ellipse, diamond, triangle 등)를 부여한다
+- 텍스트 줄바꿈 지원 (긴 라벨은 60자에서 잘라냄)
 
 **엣지 스타일링**:
 - 일반 엣지: 실선
@@ -180,20 +184,20 @@ Security -> Glossary -> Embedding -> Intent+Routing -> Multi-Search -> Fusion ->
 
 각 단계를 클릭하면 해당 단계의 상세 정보를 보여준다. 아무것도 선택하지 않으면 온톨로지 통계 개요를 표시한다.
 
-**각 단계별 표시 내용**:
+**각 단계별 표시 내용** (Backend `evidence` 필드 기반):
 
-| 단계 | 표시 내용 |
+| 단계 | evidence 표시 내용 |
 |------|----------|
-| Security | 통과/차단 상태, 차단 사유, 검사 체크리스트 (OpenCypher/SQL/Prompt Injection) |
-| Glossary | 원본 vs 확장 질의, 동의어 매핑 테이블, 추출 엔티티 |
-| Embedding | 모델명, 벡터 차원수, 처리 텍스트 길이 |
-| Intent+Routing | 의도 분류 결과 + 신뢰도 바, 추출 엔티티, **데이터소스 라우팅 결정** (RDB_ONLY/RDB_FIRST/KEYWORD/VECTOR/GRAPH/HYBRID), 관련 도메인 |
-| Multi-Search | **소스별 검색 결과**: RDB 조회 결과, Keyword 결과, Vector 결과, Graph 결과를 구분하여 표시 |
-| Fusion | 합산/재순위화 전략 (RRF, Reranker), RDB 우선 처리 현황, 상위 K개 결과 |
-| Agent | 사용된 에이전트 (Strands Agent), 에이전트별 상태 카드, 사용된 도구 목록, 수집 노드/엣지 수 |
-| Refine | 정제 전/후 컨텍스트 크기, RDB 데이터 충돌 해소 결과, 제거된 항목 수 |
-| Generate | 사용 모델, 복잡도, 컨텍스트 크기, 스트리밍 표시기 |
-| Verify | 신뢰 등급 배지, 데이터 소스 신뢰도, 주장 검증 통계, 수치 정합성 결과 |
+| Security | 입력 질의, 입력 길이, 검사 항목(cypher/sql/prompt injection/length), 통과/차단 결과, 사유 |
+| Glossary | 원본 질의, 확장 질의, 적용 동의어, BM25 동의어, 임베딩 텍스트 |
+| Embedding | 입력 텍스트, 모델명, 벡터 차원수, 벡터 샘플(처음 5개 값) |
+| Intent+Routing | 의도 유형, 신뢰도, 검색 계획(RDB_ONLY/RDB_FIRST/GRAPH/HYBRID), 복잡도, 추출 엔티티(이름/타입/신뢰도), 매칭 키워드, 라우팅 사유 |
+| Multi-Search | 소스별(RDB/Keyword/Vector/Graph) 건수, 사용 테이블, 상위 점수/내용 샘플 |
+| Fusion | 전략, 중복제거 전/후 건수, RDB 레코드 수, 상위 ranked 항목(소스/점수/내용) |
+| Agent | Strands Agent 수, 에이전트별: 타입, 사용 도구, 도구 호출 상세, RDB/그래프 수, 실행 쿼리 샘플 |
+| Refine | 컨텍스트 크기(nodes/edges/chunks/rdb), RDB 테이블, 상위 노드(labels/value), 상위 엣지(type), 청크 프리뷰 |
+| Generate | 사용 모델, 전달 컨텍스트 크기(rdb/nodes/edges/chunks), 답변 길이 |
+| Verify | 소스 신뢰도 점수 + 사유, 주장 커버리지, 수치 정합성, 최종 점수, 신뢰 등급, 산출 공식, 통과 여부 (프로그레스 바로 시각화) |
 
 ---
 
