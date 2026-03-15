@@ -35,3 +35,7 @@ npm-debug.log*
 
 # Test screenshots
 /tmp/*.png
+
+
+# old 
+old/
