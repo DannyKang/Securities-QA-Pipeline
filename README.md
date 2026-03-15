@@ -146,7 +146,7 @@ ETF 에이전트가 LLM 기반으로 4개 도구를 자율 선택/체이닝한�
 
 ## 사전 조건
 
-Build Pipeline([aos-neptune](../mirae-graphrag/aos-neptune))이 아래 인프라를 이미 구축했어야 합니다:
+Build Pipeline([aos-neptune](https://github.com/DannyKang/finance-graphrag-demo)이 아래 인프라를 이미 구축했어야 합니다:
 
 - **Aurora PostgreSQL**: `tiger_etf` 스키마, 6개 테이블 (etf_products, etf_daily_prices, etf_holdings, etf_distributions, etf_documents, etf_performance)
 - **Neptune Graph DB**: Lexical Graph (17개 Entity 타입, 18개 Relationship 타입)
