@@ -78,6 +78,7 @@ class IntentClassifier:
         return Intent(
             type=intent_type,
             confidence=best_confidence if best_confidence > 0 else 0.3,
+            original_query=query,
             domains=["etf"],
             entities=entities,
             complexity=complexity,

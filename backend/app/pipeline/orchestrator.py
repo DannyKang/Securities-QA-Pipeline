@@ -13,6 +13,7 @@ from app.clients.embedding_client import EmbeddingClient
 from app.clients.neptune_client import NeptuneClient
 from app.clients.opensearch_client import OpenSearchClient
 from app.clients.rdb_client import RdbClient
+from app.config import settings
 from app.models.intent import Intent
 from app.models.response import PipelineResult, SourceReference, StageEvent
 from app.models.search import FusedResult
@@ -55,7 +56,7 @@ class PipelineOrchestrator:
         self._intent_clf = IntentClassifier()
         self._searcher = MultiSearcher(rdb, opensearch, neptune, embedding)
         self._fusioner = ResultFusioner()
-        self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding)
+        self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding, model_id=settings.response_llm)
         self._refiner = ContextRefiner()
         self._generator = AnswerGenerator(bedrock)
         self._validator = HallucinationValidator()

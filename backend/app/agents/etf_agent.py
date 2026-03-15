@@ -1,22 +1,49 @@
-"""ETF domain agent – collects data via tools based on intent."""
+"""ETF domain agent – Strands Agent SDK with autonomous tool selection."""
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
-from app.agents.tools.graph_tool import traverse_graph
-from app.agents.tools.keyword_tool import search_keywords
-from app.agents.tools.rdb_tool import query_rdb
-from app.agents.tools.vector_tool import search_vectors
+from strands import Agent
+
+from app.agents.tools.tool_factory import ResultCollector, create_tools
 from app.models.graph import Subgraph, SubgraphEdge, SubgraphNode
 from app.models.intent import Intent, RetrievalPlan
 from app.models.search import FusedResult, RdbRecord
 
 logger = logging.getLogger(__name__)
 
+ETF_SYSTEM_PROMPT = """당신은 ETF(상장지수펀드) 전문 분석 에이전트입니다.
+사용자 질의에 대해 제공된 도구를 활용하여 정확한 정보를 수집합니다.
+
+## 데이터 소스 우선순위
+1. **RDB** (Source of Truth): 수수료, 수익률, 기준가, 배당 등 정형 데이터는 반드시 query_rdb를 먼저 호출합니다.
+2. **Graph DB**: 투자전략, 섹터 구성, 엔티티 간 관계 등 구조적 정보는 traverse_graph로 탐색합니다.
+3. **Vector DB**: 투자설명서 등 비정형 문서에서 관련 정보가 필요하면 search_vectors를 사용합니다.
+4. **Keyword**: 정확한 용어/고유명사 검색이 필요하면 search_keywords를 사용합니다.
+
+## 도구 선택 가이드라인
+- 수수료/비용 질문 → query_rdb (fields 비워두기, 기본 product 정보에 포함)
+- 수익률/성과 질문 → query_rdb (fields="performance")
+- 기준가/NAV 질문 → query_rdb (fields="daily_price")
+- 배당/분배금 질문 → query_rdb (fields="distributions")
+- 보유종목 질문 → query_rdb (fields="holdings")
+- 투자전략/섹터/관계 질문 → traverse_graph
+- 비교 질문 → query_rdb 여러 번 + traverse_graph
+- 일반 정보/문서 질문 → search_vectors 또는 search_keywords
+
+## 중요 규칙
+- RDB 데이터와 다른 소스 데이터가 충돌하면 RDB 데이터를 우선합니다.
+- 정보가 충분하면 불필요한 도구 호출을 하지 마세요.
+- 수집한 정보를 구조화하여 요약합니다.
+- 반드시 한국어로 응답합니다."""
+
 
 class AgentResult:
+    """Container for agent execution results."""
+
     def __init__(self) -> None:
         self.agent_type: str = "etf"
         self.subgraph: Subgraph = Subgraph()
@@ -28,94 +55,106 @@ class AgentResult:
 
 
 class EtfAgent:
-    """ETF domain agent that selects tools based on intent and retrieval plan."""
+    """ETF domain agent powered by AWS Strands Agents SDK.
 
-    def __init__(self, rdb, neptune, opensearch, embedding) -> None:
-        self._rdb = rdb
-        self._neptune = neptune
-        self._os = opensearch
-        self._embedding = embedding
+    The agent autonomously selects which tools to use based on the query intent.
+    """
+
+    def __init__(self, rdb, neptune, opensearch, embedding, model_id: str) -> None:
+        self._tools, self._collector = create_tools(rdb, neptune, opensearch, embedding)
+        self._model_id = model_id
 
     def process(self, intent: Intent, fused: FusedResult) -> AgentResult:
         result = AgentResult()
-        plan = intent.retrieval_plan
+        self._collector.reset()
 
         try:
-            # RDB tool
-            if plan in (RetrievalPlan.RDB_ONLY, RetrievalPlan.RDB_FIRST, RetrievalPlan.HYBRID):
-                self._run_rdb(intent, result)
+            prompt = self._build_prompt(intent, fused)
 
-            # Graph tool
-            if plan in (RetrievalPlan.GRAPH, RetrievalPlan.HYBRID):
-                self._run_graph(intent, result)
+            agent = Agent(
+                model=self._model_id,
+                system_prompt=ETF_SYSTEM_PROMPT,
+                tools=self._tools,
+                callback_handler=None,
+            )
+            agent_response = agent(prompt)
+            logger.info(
+                "Strands Agent completed: tools_used=%s",
+                self._collector.tools_used,
+            )
 
-            # Vector tool
-            if plan in (RetrievalPlan.VECTOR, RetrievalPlan.HYBRID):
-                self._run_vector(intent, result)
+            # Collect structured results from the shared collector
+            result.tools_used = list(self._collector.tools_used)
+            result.tool_calls = list(self._collector.tool_calls)
+            result.executed_queries = list(self._collector.executed_queries)
 
-            # Keyword tool (only for HYBRID with complex queries)
-            if plan == RetrievalPlan.HYBRID and intent.complexity == "complex":
-                self._run_keyword(intent, result)
+            # Build subgraph from collected nodes/edges
+            nodes = [
+                SubgraphNode(
+                    node_id=n["node_id"],
+                    labels=n.get("labels", []),
+                    properties=n.get("properties", {}),
+                )
+                for n in self._collector.subgraph_nodes
+            ]
+            edges = [
+                SubgraphEdge(
+                    edge_id=e["edge_id"],
+                    edge_type=e["edge_type"],
+                    source_id=e["source_id"],
+                    target_id=e["target_id"],
+                )
+                for e in self._collector.subgraph_edges
+            ]
+            result.subgraph = Subgraph(nodes=nodes, edges=edges)
+
+            # Build RDB records
+            for rec in self._collector.rdb_data:
+                result.rdb_data.append(
+                    RdbRecord(source_table=rec["source_table"], data=rec["data"])
+                )
 
         except Exception as e:
-            logger.exception("EtfAgent error")
+            logger.exception("EtfAgent Strands error")
             result.error = str(e)
 
         return result
 
-    # ------------------------------------------------------------------
-
-    def _run_rdb(self, intent: Intent, result: AgentResult) -> None:
-        for entity in intent.entities:
-            if entity.type != "product_name":
-                continue
-            product = self._rdb.get_product_by_name(entity.name)
-            if not product:
-                continue
-
-            code = product["ksd_fund_code"]
-            fields = self._rdb_fields_for_intent(intent.type)
-            data = query_rdb(self._rdb, code, fields=fields)
-            result.rdb_data.append(RdbRecord(source_table="etf_products", data=data))
-            result.tools_used.append("query_rdb")
-            result.tool_calls.append({"tool": "query_rdb", "input": {"code": code, "fields": fields}})
-
-    def _run_graph(self, intent: Intent, result: AgentResult) -> None:
-        entity_names = [e.name for e in intent.entities if e.type == "product_name"]
-        if not entity_names:
-            return
-        data = traverse_graph(self._neptune, intent.type, entity_names=entity_names)
-        nodes = [SubgraphNode(node_id=n["node_id"], labels=n.get("labels", []), properties=n.get("properties", {})) for n in data.get("nodes", [])]
-        edges = [SubgraphEdge(edge_id=e["edge_id"], edge_type=e["edge_type"], source_id=e["source_id"], target_id=e["target_id"]) for e in data.get("edges", [])]
-        result.subgraph = Subgraph(nodes=nodes, edges=edges)
-        result.tools_used.append("traverse_graph")
-        result.tool_calls.append({"tool": "traverse_graph", "input": {"entities": entity_names}})
-        result.executed_queries.extend(data.get("executed_queries", []))
-
-    def _run_vector(self, intent: Intent, result: AgentResult) -> None:
-        query = " ".join(e.name for e in intent.entities) or intent.type
-        hits = search_vectors(self._os, self._embedding, query)
-        result.tools_used.append("search_vectors")
-        result.tool_calls.append({"tool": "search_vectors", "input": {"query": query}, "output_count": len(hits)})
-
-    def _run_keyword(self, intent: Intent, result: AgentResult) -> None:
-        query = " ".join(e.name for e in intent.entities) or intent.type
-        hits = search_keywords(self._os, query)
-        result.tools_used.append("search_keywords")
-        result.tool_calls.append({"tool": "search_keywords", "input": {"query": query}, "output_count": len(hits)})
-
-    # ------------------------------------------------------------------
-
     @staticmethod
-    def _rdb_fields_for_intent(intent_type: str) -> list[str]:
-        mapping = {
-            "etf_fee": [],
-            "etf_performance": ["performance"],
-            "etf_nav": ["daily_price"],
-            "etf_distribution": ["distributions"],
-            "etf_holdings": ["holdings"],
-            "etf_overview": ["performance"],
-            "etf_comparison": ["performance", "holdings"],
-            "etf_risk": ["performance", "daily_price"],
-        }
-        return mapping.get(intent_type, [])
+    def _build_prompt(intent: Intent, fused: FusedResult) -> str:
+        """Build the user prompt that guides the agent's tool selection."""
+        lines = [
+            f"## 사용자 질의 분석",
+            f"- 원본 질의: {intent.original_query}",
+            f"- 의도 유형: {intent.type}",
+            f"- 검색 계획: {intent.retrieval_plan.value}",
+            f"- 복잡도: {intent.complexity}",
+        ]
+
+        if intent.entities:
+            entities_str = ", ".join(
+                f"{e.name}({e.type})" for e in intent.entities
+            )
+            lines.append(f"- 추출된 엔티티: {entities_str}")
+        else:
+            lines.append("- 추출된 엔티티: 없음 (질의에서 키워드를 직접 추출하여 검색하세요)")
+
+        # Provide search context hints
+        if fused.rdb_records:
+            lines.append(f"\n## 사전 검색 결과 (RDB): {len(fused.rdb_records)}건")
+            for rec in fused.rdb_records[:2]:
+                lines.append(f"- 테이블: {rec.source_table}")
+
+        if fused.ranked_items:
+            lines.append(f"\n## 사전 검색 결과 (텍스트): {len(fused.ranked_items)}건")
+            for item in fused.ranked_items[:3]:
+                lines.append(f"- [{item.source}] {item.content[:100]}")
+
+        lines.append(
+            "\n## 작업 지시\n"
+            "위 분석을 바탕으로 적절한 도구를 사용하여 질의에 필요한 데이터를 수집하세요. "
+            "엔티티가 없더라도 질의의 핵심 키워드로 traverse_graph나 search_vectors를 호출하세요. "
+            "수집한 데이터를 구조화하여 요약해 주세요."
+        )
+
+        return "\n".join(lines)

@@ -27,6 +27,7 @@ class Entity(BaseModel):
 class Intent(BaseModel):
     type: str = "etf_general"
     confidence: float = 0.0
+    original_query: str = ""
     domains: list[str] = Field(default_factory=lambda: ["etf"])
     entities: list[Entity] = Field(default_factory=list)
     complexity: str = "simple"  # simple | complex

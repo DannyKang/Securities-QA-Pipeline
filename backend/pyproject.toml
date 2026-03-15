@@ -2,7 +2,7 @@
 name = "ontology-securities-backend"
 version = "0.1.0"
 description = "GraphRAG QA Pipeline Backend for Securities"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
@@ -13,8 +13,8 @@ dependencies = [
     "boto3>=1.34",
     "opensearch-py>=2.4",
     "requests>=2.31",
-    # "strands-agents>=0.1",        # requires Python >=3.10, install in target env
-    # "strands-agents-tools>=0.1",  # requires Python >=3.10, install in target env
+    "strands-agents>=1.0",
+    "strands-agents-tools>=0.1",
     "python-dotenv>=1.0",
 ]
 

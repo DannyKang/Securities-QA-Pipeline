@@ -1,4 +1,4 @@
-"""Agent orchestrator – routes intent to the correct domain agent."""
+"""Agent orchestrator – routes intent to the correct Strands domain agent."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 class AgentOrchestrator:
-    def __init__(self, rdb, neptune, opensearch, embedding) -> None:
-        self._etf_agent = EtfAgent(rdb, neptune, opensearch, embedding)
+    def __init__(self, rdb, neptune, opensearch, embedding, model_id: str) -> None:
+        self._etf_agent = EtfAgent(rdb, neptune, opensearch, embedding, model_id)
 
     def run(self, intent: Intent, fused: FusedResult) -> list[AgentResult]:
         domain = intent.domains[0] if intent.domains else "etf"
@@ -23,7 +23,7 @@ class AgentOrchestrator:
             result = self._etf_agent.process(intent, fused)
             results.append(result)
         else:
-            # Fallback to ETF agent for now
+            # Fallback to ETF agent for now (fund/bond agents to be added)
             logger.warning("Unknown domain %s, falling back to etf_agent", domain)
             result = self._etf_agent.process(intent, fused)
             result.agent_type = domain
