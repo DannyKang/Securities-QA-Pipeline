@@ -150,6 +150,26 @@ def create_tools(
                 result["distributions"] = rdb_client.get_distributions(code)
 
         collector.rdb_data.append({"source_table": "etf_products", "data": result})
+        collector.executed_queries.append(
+            f"[SQL] SELECT * FROM tiger_etf.etf_products WHERE name_ko ILIKE '%{product_name}%' AND is_active = true ORDER BY aum DESC LIMIT 1"
+        )
+        for field in field_list:
+            if field == "holdings":
+                collector.executed_queries.append(
+                    f"[SQL] SELECT * FROM tiger_etf.etf_holdings WHERE ksd_fund_code = '{code}' ORDER BY weight_pct DESC"
+                )
+            elif field == "performance":
+                collector.executed_queries.append(
+                    f"[SQL] SELECT * FROM tiger_etf.etf_performance WHERE ksd_fund_code = '{code}' ORDER BY as_of_date DESC LIMIT 1"
+                )
+            elif field == "daily_price":
+                collector.executed_queries.append(
+                    f"[SQL] SELECT * FROM tiger_etf.etf_daily_prices WHERE ksd_fund_code = '{code}' ORDER BY trade_date DESC LIMIT 30"
+                )
+            elif field == "distributions":
+                collector.executed_queries.append(
+                    f"[SQL] SELECT * FROM tiger_etf.etf_distributions WHERE ksd_fund_code = '{code}' ORDER BY ex_date DESC"
+                )
         collector.tool_calls.append({
             "tool": "query_rdb",
             "input": {"product_name": product_name, "code": code, "fields": field_list},
@@ -280,6 +300,9 @@ def create_tools(
             {"score": round(h.get("_score", 0.0), 4), "content": h.get("content", h.get("text", ""))[:300]}
             for h in hits
         ]
+        collector.executed_queries.append(
+            f"[Vector kNN] index='chunk', query='{query[:80]}', k={top_k}"
+        )
         collector.tool_calls.append({
             "tool": "search_vectors",
             "input": {"query": query, "top_k": top_k},
@@ -317,6 +340,9 @@ def create_tools(
             {"score": round(h.get("_score", 0.0), 4), "content": h.get("content", h.get("text", ""))[:300]}
             for h in hits
         ]
+        collector.executed_queries.append(
+            f"[BM25 Keyword] index='chunk', query='{query[:80]}', size={top_k}"
+        )
         collector.tool_calls.append({
             "tool": "search_keywords",
             "input": {"query": query, "top_k": top_k},

@@ -284,20 +284,147 @@ function EmbeddingEvidence({ ev }: { ev: Record<string, unknown> }) {
 }
 
 /* ---- Intent + Routing ---- */
+
+const ROUTE_COLORS: Record<string, string> = {
+  sql_only:               "bg-blue-100 text-blue-700 border-blue-200",
+  vector_only:            "bg-purple-100 text-purple-700 border-purple-200",
+  graph_only:             "bg-amber-100 text-amber-700 border-amber-200",
+  sql_then_vector:        "bg-teal-100 text-teal-700 border-teal-200",
+  graph_then_vector:      "bg-orange-100 text-orange-700 border-orange-200",
+  parallel_all:           "bg-indigo-100 text-indigo-700 border-indigo-200",
+  clarify_or_top2_fanout: "bg-red-100 text-red-700 border-red-200",
+};
+
+const ROUTE_LABELS: Record<string, string> = {
+  sql_only:               "SQL Only",
+  vector_only:            "Vector Only",
+  graph_only:             "Graph Only",
+  sql_then_vector:        "SQL → Vector",
+  graph_then_vector:      "Graph → Vector",
+  parallel_all:           "Parallel All",
+  clarify_or_top2_fanout: "Clarify / Fan-out",
+};
+
+const METHOD_COLORS: Record<string, string> = {
+  semantic_router: "bg-emerald-100 text-emerald-700 border-emerald-200",
+  llm_judge:       "bg-violet-100 text-violet-700 border-violet-200",
+  rule_fallback:   "bg-gray-100 text-gray-600 border-gray-200",
+};
+
+const NEEDS_CONFIG: Record<string, { label: string; cls: string }> = {
+  exact_value:        { label: "RDB 정형 데이터",  cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  semantic_context:   { label: "Vector 문서 검색",  cls: "bg-purple-50 text-purple-700 border-purple-200" },
+  relation_traversal: { label: "Graph 관계 탐색",   cls: "bg-amber-50 text-amber-700 border-amber-200" },
+};
+
+function RouteBadge({ route }: { route: string }) {
+  const cls = ROUTE_COLORS[route] || "bg-gray-100 text-gray-600 border-gray-200";
+  const label = ROUTE_LABELS[route] || route;
+  return <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${cls}`}>{label}</span>;
+}
+
 function IntentEvidence({ ev }: { ev: Record<string, unknown> }) {
   const entities = (ev.entities as Array<{ name: string; type: string; confidence: number }>) || [];
   const matched = (ev.matched_keywords as string[]) || [];
+  const route = ev.route as string | undefined;
+  const family = ev.intent_family as string | undefined;
+  const confidence = (ev.confidence as number) ?? 0;
+  const method = ev.classification_method as string | undefined;
+  const reason = ev.routing_reason as string | undefined;
+  const needs = (ev.needs as Record<string, boolean>) || {};
+  const fallback = (ev.fallback as Record<string, unknown>) || {};
+  const fbStrategy = fallback.strategy as string | undefined;
+  const fbSecondary = fallback.secondary_route as string | undefined;
+
+  const confPct = confidence * 100;
+  const barColor = confPct >= 85 ? "bg-emerald-500" : confPct >= 65 ? "bg-amber-500" : "bg-red-500";
+
+  const activeNeeds = Object.entries(needs).filter(([, v]) => v);
+  const showFallback = fbStrategy && fbStrategy !== "none";
+
   return (
     <div className="space-y-2">
+      {/* Routing Decision (new) */}
+      {route && (
+        <EvidenceSection title="Routing Decision">
+          <div className="flex gap-2 text-xs items-center">
+            <span className="text-slate-500 shrink-0 w-24">Route</span>
+            <RouteBadge route={route} />
+          </div>
+          {family && (
+            <div className="flex gap-2 text-xs items-center">
+              <span className="text-slate-500 shrink-0 w-24">Intent Family</span>
+              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{family}</span>
+            </div>
+          )}
+          <div className="flex gap-2 text-xs items-center">
+            <span className="text-slate-500 shrink-0 w-24">Confidence</span>
+            <div className="flex-1 h-2 rounded-full bg-gray-200 overflow-hidden max-w-[120px]">
+              <div className={`h-full rounded-full ${barColor}`} style={{ width: `${confPct}%` }} />
+            </div>
+            <span className="font-mono text-[11px] text-slate-700 font-semibold">{confPct.toFixed(0)}%</span>
+          </div>
+          {method && (
+            <div className="flex gap-2 text-xs items-center">
+              <span className="text-slate-500 shrink-0 w-24">Method</span>
+              <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${METHOD_COLORS[method] || "bg-gray-100 text-gray-600 border-gray-200"}`}>
+                {method}
+              </span>
+            </div>
+          )}
+          {reason && <KVRow label="Reason" value={reason} />}
+        </EvidenceSection>
+      )}
+
+      {/* Data Needs */}
+      {activeNeeds.length > 0 && (
+        <EvidenceSection title="Data Needs">
+          <div className="flex flex-wrap gap-1">
+            {activeNeeds.map(([key]) => {
+              const cfg = NEEDS_CONFIG[key];
+              return cfg ? (
+                <span key={key} className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${cfg.cls}`}>{cfg.label}</span>
+              ) : null;
+            })}
+          </div>
+        </EvidenceSection>
+      )}
+
+      {/* Fallback Strategy */}
+      {showFallback && (
+        <EvidenceSection title="Fallback Strategy">
+          <div className="flex gap-2 text-xs items-center">
+            <span className="text-slate-500 shrink-0 w-24">Strategy</span>
+            <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+              fbStrategy === "top2_fanout" ? "bg-amber-100 text-amber-700 border-amber-200"
+                : "bg-red-100 text-red-700 border-red-200"
+            }`}>
+              {fbStrategy}
+            </span>
+          </div>
+          {fbSecondary && (
+            <div className="flex gap-2 text-xs items-center">
+              <span className="text-slate-500 shrink-0 w-24">Secondary</span>
+              <RouteBadge route={fbSecondary} />
+            </div>
+          )}
+        </EvidenceSection>
+      )}
+
+      {/* Legacy Intent Classification */}
       <EvidenceSection title="Intent Classification">
-        <KVRow label="Intent" value={ev.intent_type as string} />
-        <KVRow label="신뢰도" value={`${((ev.confidence as number) * 100).toFixed(0)}%`} />
+        <KVRow label="Legacy Intent" value={ev.intent_type as string} />
         <KVRow label="복잡도" value={ev.complexity as string} />
-        <div className="flex gap-2 text-xs mt-1">
-          <span className="text-slate-500 shrink-0 w-24">매칭 키워드</span>
-          <TagList items={matched} color="amber" />
-        </div>
+        <KVRow label="Retrieval Plan" value={ev.retrieval_plan as string} />
+        {matched.length > 0 && (
+          <div className="flex gap-2 text-xs mt-1">
+            <span className="text-slate-500 shrink-0 w-24">매칭 키워드</span>
+            <TagList items={matched} color="amber" />
+          </div>
+        )}
       </EvidenceSection>
+
+      {/* Entity Extraction */}
       {entities.length > 0 && (
         <EvidenceSection title="Entity Extraction">
           {entities.map((e, i) => (
@@ -309,20 +436,30 @@ function IntentEvidence({ ev }: { ev: Record<string, unknown> }) {
           ))}
         </EvidenceSection>
       )}
-      <EvidenceSection title="Routing Decision">
-        <KVRow label="Retrieval Plan" value={ev.retrieval_plan as string} />
-        <KVRow label="라우팅 근거" value={ev.routing_reason as string} />
-      </EvidenceSection>
     </div>
   );
 }
 
 /* ---- Multi-Search ---- */
+const QUERY_TYPE_COLORS: Record<string, string> = {
+  sql: "bg-blue-50 text-blue-600",
+  cypher: "bg-purple-50 text-purple-600",
+  vector_knn: "bg-teal-50 text-teal-600",
+  bm25_keyword: "bg-amber-50 text-amber-600",
+};
+const QUERY_TYPE_LABELS: Record<string, string> = {
+  sql: "SQL",
+  cypher: "Cypher",
+  vector_knn: "Vector kNN",
+  bm25_keyword: "BM25",
+};
+
 function SearchEvidence({ ev }: { ev: Record<string, unknown> }) {
   const rdb = (ev.rdb as Record<string, unknown>) || {};
   const kw = (ev.keyword as Record<string, unknown>) || {};
   const vec = (ev.vector as Record<string, unknown>) || {};
   const graph = (ev.graph as Record<string, unknown>) || {};
+  const queries = (ev.executed_queries as Array<{ type: string; query: string; source: string }>) || [];
 
   return (
     <div className="space-y-2">
@@ -333,6 +470,23 @@ function SearchEvidence({ ev }: { ev: Record<string, unknown> }) {
       <SearchSourceBlock title="Keyword (BM25)" count={kw.count as number} topScores={(kw.top_scores as Array<{ score: number; content: string }>) || []} />
       <SearchSourceBlock title="Vector (kNN)" count={vec.count as number} topScores={(vec.top_scores as Array<{ score: number; content: string }>) || []} />
       <SearchSourceBlock title="Graph" count={graph.count as number} graphSamples={(graph.sample as string[]) || []} />
+      {queries.length > 0 && (
+        <EvidenceSection title={`Executed Queries (${queries.length}건)`}>
+          <div className="space-y-1.5">
+            {queries.map((q, i) => (
+              <div key={i} className="rounded border border-slate-100 bg-white p-1.5">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span className={`text-[9px] font-medium px-1 py-0.5 rounded ${QUERY_TYPE_COLORS[q.type] || "bg-gray-50 text-gray-500"}`}>
+                    {QUERY_TYPE_LABELS[q.type] || q.type}
+                  </span>
+                  {q.source && <span className="text-[9px] text-slate-400">{q.source}</span>}
+                </div>
+                <pre className="text-[10px] font-mono text-slate-600 whitespace-pre-wrap break-all leading-relaxed">{q.query}</pre>
+              </div>
+            ))}
+          </div>
+        </EvidenceSection>
+      )}
     </div>
   );
 }
@@ -432,12 +586,21 @@ function AgentEvidence({ ev }: { ev: Record<string, unknown> }) {
           ))}
           {((a.executed_queries as string[]) || []).length > 0 && (
             <div className="mt-1 space-y-1">
-              <div className="text-[10px] font-bold text-slate-400">Cypher Queries (sample)</div>
-              {((a.executed_queries as string[]) || []).slice(0, 3).map((q, k) => (
-                <pre key={k} className="text-[10px] font-mono text-indigo-700 bg-indigo-50 rounded p-1.5 border border-indigo-100 whitespace-pre-wrap break-all">
-                  {q}
-                </pre>
-              ))}
+              <div className="text-[10px] font-bold text-slate-400">Executed Queries (sample)</div>
+              {((a.executed_queries as string[]) || []).slice(0, 4).map((q, k) => {
+                const isSql = typeof q === "string" && q.startsWith("[SQL]");
+                const isVector = typeof q === "string" && q.startsWith("[Vector");
+                const isBm25 = typeof q === "string" && q.startsWith("[BM25");
+                const bgColor = isSql ? "text-blue-700 bg-blue-50 border-blue-100"
+                  : isVector ? "text-teal-700 bg-teal-50 border-teal-100"
+                  : isBm25 ? "text-amber-700 bg-amber-50 border-amber-100"
+                  : "text-indigo-700 bg-indigo-50 border-indigo-100";
+                return (
+                  <pre key={k} className={`text-[10px] font-mono rounded p-1.5 border whitespace-pre-wrap break-all ${bgColor}`}>
+                    {q}
+                  </pre>
+                );
+              })}
             </div>
           )}
           {typeof a.error === "string" && <div className="text-xs text-red-600 mt-1">Error: {a.error}</div>}

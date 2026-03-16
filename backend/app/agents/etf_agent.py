@@ -131,6 +131,21 @@ class EtfAgent:
             f"- 복잡도: {intent.complexity}",
         ]
 
+        # Include routing decision for tool selection guidance
+        rd = intent.routing_decision
+        if rd:
+            lines.append(f"- 라우팅: {rd.route.value} (confidence={rd.confidence:.2f})")
+            needs = rd.needs
+            need_parts = []
+            if needs.exact_value:
+                need_parts.append("RDB 정형 데이터")
+            if needs.semantic_context:
+                need_parts.append("Vector 문서 검색")
+            if needs.relation_traversal:
+                need_parts.append("Graph 관계 탐색")
+            if need_parts:
+                lines.append(f"- 필요 데이터: {', '.join(need_parts)}")
+
         if intent.entities:
             entities_str = ", ".join(
                 f"{e.name}({e.type})" for e in intent.entities
@@ -150,11 +165,27 @@ class EtfAgent:
             for item in fused.ranked_items[:3]:
                 lines.append(f"- [{item.source}] {item.content[:100]}")
 
-        lines.append(
-            "\n## 작업 지시\n"
-            "위 분석을 바탕으로 적절한 도구를 사용하여 질의에 필요한 데이터를 수집하세요. "
-            "엔티티가 없더라도 질의의 핵심 키워드로 traverse_graph나 search_vectors를 호출하세요. "
-            "수집한 데이터를 구조화하여 요약해 주세요."
-        )
+        # Tool selection guidance based on route
+        if rd:
+            route = rd.route.value
+            if route == "sql_only":
+                tool_hint = "query_rdb만 사용하세요. Graph/Vector 검색은 불필요합니다."
+            elif route == "vector_only":
+                tool_hint = "search_vectors와 search_keywords를 사용하세요. RDB/Graph는 불필요합니다."
+            elif route == "graph_only":
+                tool_hint = "traverse_graph를 사용하세요. RDB/Vector 검색은 불필요합니다."
+            elif route == "sql_then_vector":
+                tool_hint = "query_rdb를 우선 사용하고, 추가 문맥이 필요하면 search_vectors를 사용하세요."
+            elif route == "graph_then_vector":
+                tool_hint = "traverse_graph를 우선 사용하고, 추가 문맥이 필요하면 search_vectors를 사용하세요."
+            else:
+                tool_hint = "적절한 도구를 사용하여 질의에 필요한 데이터를 수집하세요."
+            lines.append(f"\n## 작업 지시\n{tool_hint} 수집한 데이터를 구조화하여 요약해 주세요.")
+        else:
+            lines.append(
+                "\n## 작업 지시\n"
+                "위 분석을 바탕으로 적절한 도구를 사용하여 질의에 필요한 데이터를 수집하세요. "
+                "수집한 데이터를 구조화하여 요약해 주세요."
+            )
 
         return "\n".join(lines)

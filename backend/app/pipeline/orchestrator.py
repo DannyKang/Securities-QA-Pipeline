@@ -54,9 +54,11 @@ class PipelineOrchestrator:
         self._glossary = GlossaryExpander()
         self._glossary.init()
         self._intent_clf = IntentClassifier(
+            embedding_client=embedding,
             bedrock_client=bedrock,
             model_id=settings.intent_model_id,
         )
+        self._intent_clf.initialize()
         self._searcher = MultiSearcher(rdb, opensearch, neptune, embedding)
         self._fusioner = ResultFusioner()
         self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding, model_id=settings.agent_model_id)
@@ -117,11 +119,17 @@ class PipelineOrchestrator:
 
         # ── Stage 3: Intent + Routing ────────────────────────────────
         t0 = time.monotonic()
-        intent = self._intent_clf.classify(query, expanded.expanded)
+        intent = self._intent_clf.classify(query, expanded.expanded, query_vector)
         ms = _ms(t0)
-        detail = f"intent={intent.type}, plan={intent.retrieval_plan.value}"
+        rd = intent.routing_decision
+        detail = (
+            f"route={rd.route.value}, family={rd.intent_family.value}, "
+            f"conf={rd.confidence:.2f}, plan={intent.retrieval_plan.value}"
+            if rd
+            else f"intent={intent.type}, plan={intent.retrieval_plan.value}"
+        )
         matched_kws = self._get_matched_keywords(intent.type, expanded.expanded)
-        evidence_intent = {
+        evidence_intent: dict[str, Any] = {
             "intent_type": intent.type,
             "confidence": intent.confidence,
             "retrieval_plan": intent.retrieval_plan.value,
@@ -131,15 +139,47 @@ class PipelineOrchestrator:
                 for e in intent.entities
             ],
             "matched_keywords": matched_kws,
-            "routing_reason": self._get_routing_reason(intent.type, intent.retrieval_plan.value),
-            "classification_method": "llm_fallback" if (intent.confidence >= 0.5 and not matched_kws) else "keyword_matching",
+            "classification_method": self._intent_clf.classification_method,
         }
+        if rd:
+            evidence_intent.update({
+                "intent_family": rd.intent_family.value,
+                "route": rd.route.value,
+                "needs": rd.needs.model_dump(),
+                "fallback": rd.fallback.model_dump(),
+                "routing_reason": rd.reason,
+            })
+        else:
+            evidence_intent["routing_reason"] = self._get_routing_reason(
+                intent.type, intent.retrieval_plan.value
+            )
         events.append(StageEvent(stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent))
         yield SSEEvent("stage", stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent)
 
         # ── Stage 4: Multi-Search ────────────────────────────────────
         t0 = time.monotonic()
         search_result = self._searcher.search(intent, expanded, query_vector)
+
+        # Empty-result fallback: if a single-source route returned nothing,
+        # broaden to vector+keyword so downstream stages have context.
+        _has_any = (
+            search_result.rdb_records
+            or search_result.vector_hits
+            or search_result.keyword_hits
+            or search_result.graph_hits
+        )
+        if not _has_any and rd is not None:
+            fallback_queries = search_result.executed_queries
+            route_val = rd.route.value
+            if route_val == "sql_only":
+                search_result.vector_hits = self._searcher._search_vector(query_vector, fallback_queries)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded, fallback_queries)
+            elif route_val == "graph_only":
+                search_result.vector_hits = self._searcher._search_vector(query_vector, fallback_queries)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded, fallback_queries)
+            elif route_val == "vector_only":
+                search_result.rdb_records = self._searcher._search_rdb(intent, fallback_queries)
+
         ms = _ms(t0)
         detail = (
             f"rdb={len(search_result.rdb_records)}, "
@@ -147,6 +187,11 @@ class PipelineOrchestrator:
             f"vec={len(search_result.vector_hits)}, "
             f"graph={len(search_result.graph_hits)}"
         )
+        # Build Stage 4 executed queries summary for evidence
+        stage4_queries = [
+            {"type": q.query_type, "query": q.query_text, "source": q.source}
+            for q in search_result.executed_queries
+        ]
         evidence_search = {
             "retrieval_plan": intent.retrieval_plan.value,
             "rdb": {
@@ -175,6 +220,7 @@ class PipelineOrchestrator:
                 "count": len(search_result.graph_hits),
                 "sample": [h.content[:100] for h in search_result.graph_hits[:3]],
             },
+            "executed_queries": stage4_queries,
         }
         events.append(StageEvent(stage="multi_search", status="done", ms=ms, detail=detail, evidence=evidence_search))
         yield SSEEvent("stage", stage="multi_search", status="done", ms=ms, detail=detail, evidence=evidence_search)
@@ -199,7 +245,21 @@ class PipelineOrchestrator:
 
         # ── Stage 6: Agent ───────────────────────────────────────────
         t0 = time.monotonic()
-        agent_results = self._agent_orch.run(intent, fused)
+        # Skip agent when routing is highly confident on a single-source route
+        # AND Stage 4 already found data. If no data, let agent try to find it.
+        _has_search_data = (
+            search_result.rdb_records
+            or search_result.vector_hits
+            or search_result.keyword_hits
+            or search_result.graph_hits
+        )
+        _skip_agent = (
+            rd is not None
+            and rd.confidence >= settings.confidence_high_threshold
+            and rd.route.value in ("sql_only", "vector_only", "graph_only")
+            and _has_search_data
+        )
+        agent_results = [] if _skip_agent else self._agent_orch.run(intent, fused)
         ms = _ms(t0)
         tools = []
         for ar in agent_results:
@@ -299,7 +359,7 @@ class PipelineOrchestrator:
         sources = self._build_sources(refined)
         data_sources = self._collect_data_sources(search_result, agent_results)
         subgraph_dict = refined.subgraph.model_dump() if refined.subgraph.nodes else {"nodes": [], "edges": []}
-        executed_queries = self._collect_queries(agent_results)
+        executed_queries = self._collect_queries(search_result, agent_results)
 
         yield SSEEvent(
             "done",
@@ -380,8 +440,20 @@ class PipelineOrchestrator:
         return sources
 
     @staticmethod
-    def _collect_queries(agent_results: list[AgentResult]) -> list[str]:
+    def _collect_queries(search_result, agent_results: list[AgentResult]) -> list[str]:
         queries: list[str] = []
+        # Stage 4: Multi-Search queries (SQL, Vector kNN, BM25, Cypher)
+        for eq in search_result.executed_queries:
+            if eq.query_type == "sql":
+                params_str = ", ".join(f"{k}='{v}'" for k, v in eq.params.items())
+                queries.append(f"[SQL] {eq.query_text}  -- params: {params_str}")
+            elif eq.query_type == "vector_knn":
+                queries.append(f"[Vector kNN] {eq.query_text}")
+            elif eq.query_type == "bm25_keyword":
+                queries.append(f"[BM25] index='{eq.source}', query='{eq.query_text[:120]}'")
+            elif eq.query_type == "cypher":
+                queries.append(f"[Cypher] {eq.query_text}")
+        # Stage 6: Agent queries (Cypher, SQL, Vector, etc.)
         for ar in agent_results:
             queries.extend(ar.executed_queries)
         return queries

@@ -41,8 +41,11 @@ class Settings(BaseSettings):
     keyword_search_top_k: int = 10
     rrf_k: int = 60
 
-    # --- Intent ---
+    # --- Intent / Routing ---
     intent_confidence_threshold: float = 0.5
+    semantic_router_threshold: float = 0.82
+    confidence_high_threshold: float = 0.85
+    confidence_low_threshold: float = 0.65
 
     # --- Security ---
     max_query_length: int = 2000
