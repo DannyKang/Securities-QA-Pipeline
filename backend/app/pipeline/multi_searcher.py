@@ -1,4 +1,4 @@
-"""Stage 4 – Multi-source search based on RetrievalPlan."""
+"""Stage 4 – Multi-source search based on RouteType / RetrievalPlan."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from app.clients.neptune_client import NeptuneClient
 from app.clients.opensearch_client import OpenSearchClient
 from app.clients.rdb_client import RdbClient
 from app.config import settings
-from app.models.intent import Entity, Intent, RetrievalPlan
+from app.models.intent import Entity, Intent, RetrievalPlan, RouteType
 from app.models.search import ExpandedQuery, RdbRecord, SearchHit, SearchResult
 
 logger = logging.getLogger(__name__)
@@ -35,10 +35,106 @@ class MultiSearcher:
         expanded: ExpandedQuery,
         query_vector: list[float],
     ) -> SearchResult:
+        rd = intent.routing_decision
+        if rd is not None:
+            return self._search_by_route(rd.route, rd, intent, expanded, query_vector)
+        return self._search_by_plan(intent, expanded, query_vector)
+
+    # ------------------------------------------------------------------
+    # RouteType-based dispatch (new)
+    # ------------------------------------------------------------------
+
+    def _search_by_route(
+        self,
+        route: RouteType,
+        rd: Any,
+        intent: Intent,
+        expanded: ExpandedQuery,
+        query_vector: list[float],
+    ) -> SearchResult:
         plan = intent.retrieval_plan
         result = SearchResult(retrieval_plan=plan)
 
-        # Always search RDB if plan requires it
+        if route == RouteType.SQL_ONLY:
+            result.rdb_records = self._search_rdb(intent)
+
+        elif route == RouteType.VECTOR_ONLY:
+            result.vector_hits = self._search_vector(query_vector)
+            result.keyword_hits = self._search_keyword(expanded)
+
+        elif route == RouteType.GRAPH_ONLY:
+            result.graph_hits = self._search_graph(intent.entities)
+
+        elif route == RouteType.SQL_THEN_VECTOR:
+            result.rdb_records = self._search_rdb(intent)
+            result.vector_hits = self._search_vector(query_vector)
+            result.keyword_hits = self._search_keyword(expanded)
+
+        elif route == RouteType.GRAPH_THEN_VECTOR:
+            result.graph_hits = self._search_graph(intent.entities)
+            result.vector_hits = self._search_vector(query_vector)
+
+        elif route == RouteType.PARALLEL_ALL:
+            result.rdb_records = self._search_rdb(intent)
+            result.keyword_hits = self._search_keyword(expanded)
+            result.vector_hits = self._search_vector(query_vector)
+            result.graph_hits = self._search_graph(intent.entities)
+
+        elif route == RouteType.CLARIFY_OR_TOP2_FANOUT:
+            result.rdb_records = self._search_rdb(intent)
+            result.keyword_hits = self._search_keyword(expanded)
+            result.vector_hits = self._search_vector(query_vector)
+            result.graph_hits = self._search_graph(intent.entities)
+
+        # Execute secondary route sources for top-2 fan-out
+        if rd and rd.fallback.strategy == "top2_fanout" and rd.fallback.secondary_route:
+            self._merge_secondary(rd.fallback.secondary_route, intent, expanded, query_vector, result)
+
+        return result
+
+    def _merge_secondary(
+        self,
+        secondary: RouteType,
+        intent: Intent,
+        expanded: ExpandedQuery,
+        query_vector: list[float],
+        result: SearchResult,
+    ) -> None:
+        """Add sources required by secondary route that aren't already populated."""
+        needs_rdb = secondary in (
+            RouteType.SQL_ONLY, RouteType.SQL_THEN_VECTOR, RouteType.PARALLEL_ALL,
+        )
+        needs_vector = secondary in (
+            RouteType.VECTOR_ONLY, RouteType.SQL_THEN_VECTOR,
+            RouteType.GRAPH_THEN_VECTOR, RouteType.PARALLEL_ALL,
+        )
+        needs_keyword = needs_vector
+        needs_graph = secondary in (
+            RouteType.GRAPH_ONLY, RouteType.GRAPH_THEN_VECTOR, RouteType.PARALLEL_ALL,
+        )
+
+        if needs_rdb and not result.rdb_records:
+            result.rdb_records = self._search_rdb(intent)
+        if needs_keyword and not result.keyword_hits:
+            result.keyword_hits = self._search_keyword(expanded)
+        if needs_vector and not result.vector_hits:
+            result.vector_hits = self._search_vector(query_vector)
+        if needs_graph and not result.graph_hits:
+            result.graph_hits = self._search_graph(intent.entities)
+
+    # ------------------------------------------------------------------
+    # Legacy RetrievalPlan-based dispatch (backward compatibility)
+    # ------------------------------------------------------------------
+
+    def _search_by_plan(
+        self,
+        intent: Intent,
+        expanded: ExpandedQuery,
+        query_vector: list[float],
+    ) -> SearchResult:
+        plan = intent.retrieval_plan
+        result = SearchResult(retrieval_plan=plan)
+
         if plan in (
             RetrievalPlan.RDB_ONLY,
             RetrievalPlan.RDB_FIRST,
@@ -46,19 +142,15 @@ class MultiSearcher:
         ):
             result.rdb_records = self._search_rdb(intent)
 
-        # Early return for RDB_ONLY
         if plan == RetrievalPlan.RDB_ONLY:
             return result
 
-        # Keyword search
         if plan in (RetrievalPlan.KEYWORD, RetrievalPlan.RDB_FIRST, RetrievalPlan.HYBRID):
             result.keyword_hits = self._search_keyword(expanded)
 
-        # Vector search
         if plan in (RetrievalPlan.VECTOR, RetrievalPlan.HYBRID):
             result.vector_hits = self._search_vector(query_vector)
 
-        # Graph search
         if plan in (RetrievalPlan.GRAPH, RetrievalPlan.HYBRID):
             result.graph_hits = self._search_graph(intent.entities)
 

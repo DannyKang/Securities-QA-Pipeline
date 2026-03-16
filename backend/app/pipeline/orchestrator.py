@@ -54,9 +54,11 @@ class PipelineOrchestrator:
         self._glossary = GlossaryExpander()
         self._glossary.init()
         self._intent_clf = IntentClassifier(
+            embedding_client=embedding,
             bedrock_client=bedrock,
             model_id=settings.intent_model_id,
         )
+        self._intent_clf.initialize()
         self._searcher = MultiSearcher(rdb, opensearch, neptune, embedding)
         self._fusioner = ResultFusioner()
         self._agent_orch = AgentOrchestrator(rdb, neptune, opensearch, embedding, model_id=settings.agent_model_id)
@@ -117,11 +119,17 @@ class PipelineOrchestrator:
 
         # ── Stage 3: Intent + Routing ────────────────────────────────
         t0 = time.monotonic()
-        intent = self._intent_clf.classify(query, expanded.expanded)
+        intent = self._intent_clf.classify(query, expanded.expanded, query_vector)
         ms = _ms(t0)
-        detail = f"intent={intent.type}, plan={intent.retrieval_plan.value}"
+        rd = intent.routing_decision
+        detail = (
+            f"route={rd.route.value}, family={rd.intent_family.value}, "
+            f"conf={rd.confidence:.2f}, plan={intent.retrieval_plan.value}"
+            if rd
+            else f"intent={intent.type}, plan={intent.retrieval_plan.value}"
+        )
         matched_kws = self._get_matched_keywords(intent.type, expanded.expanded)
-        evidence_intent = {
+        evidence_intent: dict[str, Any] = {
             "intent_type": intent.type,
             "confidence": intent.confidence,
             "retrieval_plan": intent.retrieval_plan.value,
@@ -131,9 +139,20 @@ class PipelineOrchestrator:
                 for e in intent.entities
             ],
             "matched_keywords": matched_kws,
-            "routing_reason": self._get_routing_reason(intent.type, intent.retrieval_plan.value),
-            "classification_method": "llm_fallback" if (intent.confidence >= 0.5 and not matched_kws) else "keyword_matching",
+            "classification_method": self._intent_clf.classification_method,
         }
+        if rd:
+            evidence_intent.update({
+                "intent_family": rd.intent_family.value,
+                "route": rd.route.value,
+                "needs": rd.needs.model_dump(),
+                "fallback": rd.fallback.model_dump(),
+                "routing_reason": rd.reason,
+            })
+        else:
+            evidence_intent["routing_reason"] = self._get_routing_reason(
+                intent.type, intent.retrieval_plan.value
+            )
         events.append(StageEvent(stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent))
         yield SSEEvent("stage", stage="intent_routing", status="done", ms=ms, detail=detail, evidence=evidence_intent)
 
