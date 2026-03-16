@@ -23,7 +23,7 @@
 
 ## 2. 구현 Phase
 
-총 4개 Phase로 나눠서 점진적으로 구현한다.
+총 7개 Phase로 나눠서 점진적으로 구현한다.
 
 | Phase | 이름 | 핵심 산출물 | 검증 기준 |
 |-------|------|------------|----------|
@@ -32,6 +32,8 @@
 | **Phase 3** | 3계층 통합 + LLM Judge | IntentClassifier 재작성, rule hint + semantic + LLM judge 통합 | 전체 3계층 라우팅 동작, confidence 기반 분기 |
 | **Phase 4** | MultiSearcher 연동 + 평가 | RouteType 기반 소스 선택, 평가 데이터셋, 품질 측정 | E2E 파이프라인 동작, route accuracy 측정 |
 | **Phase 5** | Frontend 시각화 | IntentEvidence 컴포넌트 수정: Route 뱃지, Confidence 바, Needs/Fallback 표시 | Pipeline Explorer에서 3계층 라우팅 결과 확인 가능 |
+| **Phase 6** | Route-aware 파이프라인 최적화 | Empty-result fallback, Agent skip, Route-aware prompt | 불필요한 Agent 호출 제거, 빈 결과 방지 |
+| **Phase 7** | Query Observability | ExecutedQuery 모델, 4개 검색 메서드 캡처, 멀티타입 UI 표시 | Queries 탭에서 SQL/Vector/BM25/Cypher 모두 표시 |
 | **Phase 6** | Route-aware 파이프라인 최적화 | Empty-result fallback, Agent skip, Route-aware agent prompt | 단일 소스 route에서 불필요한 Agent 호출 제거, 빈 결과 시 자동 확장 |
 
 ---
@@ -1190,29 +1192,163 @@ if rd:
 | Phase 4 | ✅ 완료 | `226a501` | MultiSearcher RouteType, 평가 데이터셋 205건, Route Accuracy 84.9% |
 | Phase 5 | ✅ 완료 | `c364ade` | Frontend IntentEvidence 시각화 |
 | Phase 6 | ✅ 완료 | `51f78f3` | Empty-result fallback, Agent skip, Route-aware prompt |
+| Phase 7 | ✅ 완료 | `4cdd299` | Query Observability: SQL/Vector/BM25/Cypher 캡처 및 UI 표시 |
 
 ---
 
-## 12. 향후 고도화 (Phase 7+)
+## 12. Phase 7: Query Observability (쿼리 관측성)
+
+### 배경
+
+기존에는 Agent의 Cypher 쿼리만 Queries 탭에 표시되었다. Stage 4(Multi-Search)에서 실행되는 SQL, Vector kNN, BM25 Keyword 쿼리와 Agent의 SQL/Vector/BM25 쿼리가 UI에 노출되지 않아, 파이프라인 디버깅과 결과 검증이 어려웠다.
+
+### Step 7-1: ExecutedQuery 모델 추가 (models/search.py)
+
+#### 작업
+Stage 4에서 캡처한 쿼리를 구조화하기 위한 `ExecutedQuery` 모델을 추가한다.
+
+#### 변경사항
+```python
+class ExecutedQuery(BaseModel):
+    query_type: str  # "sql" | "cypher" | "vector_knn" | "bm25_keyword"
+    query_text: str
+    source: str = ""  # 테이블/인덱스명
+    params: dict[str, Any] = Field(default_factory=dict)
+
+class SearchResult(BaseModel):
+    # ... 기존 필드 유지
+    executed_queries: list[ExecutedQuery] = Field(default_factory=list)
+```
+
+#### 산출물
+- `backend/app/models/search.py` (수정)
+
+---
+
+### Step 7-2: MultiSearcher 쿼리 캡처 (multi_searcher.py)
+
+#### 작업
+4개 검색 메서드에 `queries_out` 파라미터를 추가하여 실행된 쿼리를 캡처한다.
+
+#### 변경 메서드
+- `_search_rdb(intent, queries_out)`: SQL 쿼리 + 테이블/파라미터 캡처
+- `_search_vector(vector, queries_out)`: Vector kNN 검색 파라미터 캡처
+- `_search_keyword(expanded, queries_out)`: BM25 쿼리 텍스트 캡처
+- `_search_graph(entities, queries_out)`: Cypher 템플릿 + 파라미터 치환 결과 캡처
+
+`_search_by_route()`와 `_search_by_plan()`에서 `queries: list[ExecutedQuery] = []`를 생성하여 모든 검색 메서드에 전달하고, 최종적으로 `result.executed_queries = queries`로 결과에 포함한다.
+
+#### 산출물
+- `backend/app/pipeline/multi_searcher.py` (수정)
+
+---
+
+### Step 7-3: Agent 도구 쿼리 캡처 (tool_factory.py)
+
+#### 작업
+Agent 도구에서 실행되는 쿼리에 타입 접두사를 추가한다.
+
+#### 변경사항
+- `query_rdb_tool`: `[SQL] SELECT * FROM tiger_etf.etf_products ...` 형태로 캡처
+- `search_vectors_tool`: `[Vector kNN] index='chunk', query='...', k=N` 형태로 캡처
+- `search_keywords_tool`: `[BM25 Keyword] index='chunk', query='...', size=N` 형태로 캡처
+- `traverse_graph_tool`: 기존 Cypher 캡처 유지 (변경 없음)
+
+#### 산출물
+- `backend/app/agents/tools/tool_factory.py` (수정)
+
+---
+
+### Step 7-4: Orchestrator 쿼리 병합 (orchestrator.py)
+
+#### 작업
+Stage 4 쿼리와 Stage 6 Agent 쿼리를 병합하여 Done 이벤트에 포함한다.
+
+#### 변경사항
+- Stage 4 evidence에 `executed_queries` 포함
+- `_collect_queries()` 메서드: Stage 4 `ExecutedQuery` 객체를 타입별 접두사 문자열로 변환 후 Agent 쿼리와 병합
+- Empty-result fallback에서도 확장 검색 쿼리가 캡처됨
+
+#### 산출물
+- `backend/app/pipeline/orchestrator.py` (수정)
+
+---
+
+### Step 7-5: Frontend 멀티타입 쿼리 표시
+
+#### 작업
+Queries 탭과 Pipeline Explorer를 멀티타입 쿼리 표시로 업데이트한다.
+
+#### 변경사항 (query-viewer.tsx)
+- `QUERY_TYPE_CONFIG`: SQL=blue, Cypher=purple, Vector kNN=teal, BM25=amber
+- `detectQueryType()`: `[SQL]`, `[Cypher]`, `[Vector kNN]`, `[BM25]` 접두사 기반 자동 감지
+- 타입별 건수 요약 뱃지 표시
+- `formatSQL()`, `formatCypher()` 포맷터 적용
+
+#### 변경사항 (pipeline-explorer.tsx)
+- `SearchEvidence`: "Executed Queries (N건)" 섹션 추가, 타입별 색상 뱃지
+- `AgentEvidence`: "Cypher Queries" → "Executed Queries", 타입별 색상 구분
+
+#### 산출물
+- `frontend/components/graph/query-viewer.tsx` (전면 재작성)
+- `frontend/components/graph/pipeline-explorer.tsx` (수정)
+
+---
+
+### Phase 7 완료 기준
+- [x] `ExecutedQuery` 모델이 `query_type`, `query_text`, `source`, `params` 필드를 포함한다
+- [x] Stage 4의 4개 검색 메서드 모두에서 실행된 쿼리가 캡처된다
+- [x] Agent 도구에서 실행된 쿼리에 타입 접두사가 추가된다
+- [x] Done 이벤트에 Stage 4 + Agent 쿼리가 병합되어 전달된다
+- [x] Agent 스킵 시에도 Stage 4 쿼리가 Queries 탭에 표시된다
+- [x] Queries 탭에서 SQL/Cypher/Vector kNN/BM25 쿼리가 타입별 색상으로 구분된다
+- [x] Pipeline Explorer에서 SearchEvidence, AgentEvidence 모두 쿼리 타입별 표시를 지원한다
+
+---
+
+## 12.1 Phase 7 검증 (Query Observability)
+
+| ID | 검증 항목 | SPEC AC | 검증 방법 |
+|----|----------|---------|----------|
+| P7-01 | `ExecutedQuery` 모델 정상 생성 및 직렬화 | AC-IR16 | `ExecutedQuery(query_type="sql", query_text="SELECT ...").model_dump()` |
+| P7-02 | `SearchResult.executed_queries`에 Stage 4 쿼리 포함 | AC-IR16 | `sql_only` 질의 후 SearchResult 확인 |
+| P7-03 | `_search_rdb()` SQL 쿼리 캡처 | AC-IR16 | RDB 검색 후 `queries_out`에 SQL 쿼리 존재 |
+| P7-04 | `_search_vector()` Vector kNN 쿼리 캡처 | AC-IR16 | Vector 검색 후 `queries_out`에 vector_knn 쿼리 존재 |
+| P7-05 | `_search_keyword()` BM25 쿼리 캡처 | AC-IR16 | Keyword 검색 후 `queries_out`에 bm25_keyword 쿼리 존재 |
+| P7-06 | `_search_graph()` Cypher 쿼리 캡처 | AC-IR16 | Graph 검색 후 `queries_out`에 cypher 쿼리 존재 |
+| P7-07 | Agent `query_rdb_tool` `[SQL]` 접두사 | AC-IR16 | Agent 실행 후 executed_queries에 `[SQL]` 시작 항목 존재 |
+| P7-08 | Agent `search_vectors_tool` `[Vector kNN]` 접두사 | AC-IR16 | Agent 실행 후 executed_queries에 `[Vector kNN]` 시작 항목 존재 |
+| P7-09 | Agent `search_keywords_tool` `[BM25 Keyword]` 접두사 | AC-IR16 | Agent 실행 후 executed_queries에 `[BM25 Keyword]` 시작 항목 존재 |
+| P7-10 | Done 이벤트에 Stage 4 + Agent 쿼리 병합 | AC-IR16 | SSE done 이벤트의 `executed_queries` 리스트 확인 |
+| P7-11 | Agent 스킵 시 Stage 4 쿼리만 포함 | AC-IR16 | `sql_only` conf=1.0 질의 후 Queries 탭에 SQL 쿼리 표시 |
+| P7-12 | Queries 탭: SQL 쿼리 blue 뱃지 | AC-IR16 | UI에서 `[SQL]` 쿼리 blue 색상 확인 |
+| P7-13 | Queries 탭: Vector kNN 쿼리 teal 뱃지 | AC-IR16 | UI에서 `[Vector kNN]` 쿼리 teal 색상 확인 |
+| P7-14 | Queries 탭: BM25 쿼리 amber 뱃지 | AC-IR16 | UI에서 `[BM25]` 쿼리 amber 색상 확인 |
+| P7-15 | Pipeline Explorer SearchEvidence 쿼리 섹션 | AC-IR16 | Stage 4 evidence에서 Executed Queries 섹션 표시 확인 |
+| P7-16 | Pipeline Explorer AgentEvidence 쿼리 타입별 색상 | AC-IR16 | Agent evidence에서 쿼리 타입별 색상 뱃지 확인 |
+
+---
+
+## 13. 향후 고도화 (Phase 8+)
 
 이번 구현 범위에는 포함하지 않으나, 로그가 충분히 쌓인 후 진행할 수 있는 고도화 항목:
 
-### 12.1 Learned Router
+### 13.1 Learned Router
 - 질의 로그 + 정답 route 라벨 데이터로 경량 분류 모델 학습
 - query embedding + entity extraction + schema match score + vector top-k score 분포 등을 피처로 사용
 - RAGRouter 논문(arXiv:2505.23052) 참조
 
-### 12.2 Retrieval 품질 기반 라우팅
+### 13.2 Retrieval 품질 기반 라우팅
 - "질문 텍스트만 보고 route 결정"에서 "retrieval 이후 결과 품질까지 반영하는 route 결정"으로 발전
 - 각 retriever의 결과 품질(top-k score 분포, 결과 건수)을 피드백으로 활용
 
-### 12.3 Answer Judge / Verifier 강화
+### 13.3 Answer Judge / Verifier 강화
 - 라우팅 결과가 적절했는지 답변 생성 후 사후 검증
 - Evidence conflict(RDB vs Graph vs Vector 충돌) 감지 시 자동 재라우팅
 
 ---
 
-## 13. 참고 자료
+## 14. 참고 자료
 
 | 자료 | 설명 |
 |------|------|

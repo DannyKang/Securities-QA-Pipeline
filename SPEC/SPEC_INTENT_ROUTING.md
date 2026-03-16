@@ -421,8 +421,11 @@ class Intent(BaseModel):
 |----------|----------|
 | `models/intent.py` | IntentFamily, RouteType, Needs, Fallback, RoutingDecision 모델 추가. Intent 모델 확장 |
 | `pipeline/intent_classifier.py` | 3계층 라우팅 로직으로 전면 재작성 |
-| `pipeline/multi_searcher.py` | RouteType에 따른 소스 선택 로직 수정 |
-| `pipeline/orchestrator.py` | RoutingDecision 기반 evidence 출력 업데이트, confidence 기반 실행 분기 |
+| `pipeline/multi_searcher.py` | RouteType에 따른 소스 선택 로직 수정. 실행된 SQL/Vector/BM25/Cypher 쿼리 캡처 |
+| `pipeline/orchestrator.py` | RoutingDecision 기반 evidence 출력 업데이트, confidence 기반 실행 분기, Stage 4 쿼리 evidence 포함 |
+| `models/search.py` | `ExecutedQuery` 모델 추가, `SearchResult`에 `executed_queries` 필드 추가 |
+| `agents/tools/tool_factory.py` | Agent 도구(query_rdb, search_vectors, search_keywords)에서 실행된 쿼리 캡처 |
+| `frontend/components/graph/query-viewer.tsx` | Queries 탭: Cypher 전용 → SQL/Vector kNN/BM25/Cypher 전체 쿼리 타입 지원 |
 | `data/route_exemplars.json` | 신규: Route exemplar 정의 파일 |
 | `config.py` | 신규 환경변수 추가 (SEMANTIC_ROUTER_THRESHOLD 등) |
 | `frontend/components/graph/pipeline-explorer.tsx` | IntentEvidence 컴포넌트 수정: Route 뱃지, Confidence 바, Needs/Fallback 시각화 |
@@ -593,7 +596,66 @@ Agent가 실행될 때, 라우팅 결정(route, needs)을 에이전트 프롬프
 
 ---
 
-## 12. Acceptance Criteria
+## 12. Query Observability (쿼리 관측성)
+
+### 12.1 개념
+
+파이프라인에서 실행되는 모든 쿼리(SQL, Vector kNN, BM25 Keyword, Cypher)를 캡처하여 UI에서 확인할 수 있도록 한다. 기존에는 Agent의 Cypher 쿼리만 표시되었으나, Stage 4(Multi-Search)와 Agent의 모든 쿼리 타입을 추적한다.
+
+### 12.2 쿼리 캡처 지점
+
+| 캡처 지점 | 쿼리 타입 | 캡처 방법 |
+|-----------|----------|----------|
+| Stage 4: `MultiSearcher._search_rdb()` | SQL | 실행된 SQL 텍스트 + 파라미터 |
+| Stage 4: `MultiSearcher._search_vector()` | Vector kNN | 인덱스명, k값, 벡터 차원 |
+| Stage 4: `MultiSearcher._search_keyword()` | BM25 Keyword | 인덱스명, 쿼리 텍스트, size |
+| Stage 4: `MultiSearcher._search_graph()` | Cypher | Cypher 템플릿 + 파라미터 치환 |
+| Stage 6: Agent `query_rdb_tool` | SQL | `[SQL]` 접두사 태깅 |
+| Stage 6: Agent `traverse_graph_tool` | Cypher | 기존 Cypher 캡처 유지 |
+| Stage 6: Agent `search_vectors_tool` | Vector kNN | `[Vector kNN]` 접두사 태깅 |
+| Stage 6: Agent `search_keywords_tool` | BM25 | `[BM25 Keyword]` 접두사 태깅 |
+
+### 12.3 데이터 모델
+
+```python
+class ExecutedQuery(BaseModel):
+    query_type: str  # "sql" | "cypher" | "vector_knn" | "bm25_keyword"
+    query_text: str
+    source: str = ""  # 테이블/인덱스명
+    params: dict[str, Any] = Field(default_factory=dict)
+```
+
+`SearchResult` 모델에 `executed_queries: list[ExecutedQuery]` 필드를 추가한다.
+
+### 12.4 Evidence 및 Done 이벤트 포함
+
+- **Stage 4 evidence**: `executed_queries` 리스트에 `{type, query, source}` 객체 포함
+- **Stage 6 evidence**: 기존 `executed_queries` 문자열 리스트에 타입 접두사(`[SQL]`, `[Vector kNN]`, `[BM25]`) 추가
+- **Done 이벤트**: Stage 4 쿼리 + Stage 6 Agent 쿼리를 병합하여 `executed_queries` 리스트로 전달
+
+### 12.5 Frontend 표시
+
+#### Queries 탭 (`query-viewer.tsx`)
+
+| 쿼리 타입 | 접두사 태그 | 뱃지 색상 | 포맷터 |
+|-----------|-----------|----------|--------|
+| SQL | `[SQL]` | blue | SQL 키워드 줄바꿈 |
+| Cypher | `[Cypher]` 또는 MATCH 포함 | purple | Cypher 키워드 줄바꿈 |
+| Vector kNN | `[Vector kNN]` | teal | 원본 유지 |
+| BM25 Keyword | `[BM25]` | amber | 원본 유지 |
+
+- 쿼리 타입 자동 감지 (접두사 태그 기반)
+- 타입별 건수 요약 표시
+- Agent 스킵 시에도 Stage 4 쿼리가 표시됨
+
+#### Pipeline Explorer (`pipeline-explorer.tsx`)
+
+- **SearchEvidence**: "Executed Queries" 섹션 추가, 타입별 색상 뱃지와 쿼리 텍스트 표시
+- **AgentEvidence**: "Cypher Queries" → "Executed Queries"로 변경, 타입별 색상 구분
+
+---
+
+## 13. Acceptance Criteria
 
 ---
 
@@ -826,3 +888,24 @@ Agent가 실행될 때, 라우팅 결정(route, needs)을 에이전트 프롬프
 - [ ] `graph_only` route일 때 Agent에 "traverse_graph 사용" 가이드가 전달된다
 - [ ] `sql_then_vector` route일 때 "query_rdb 우선, 추가 시 search_vectors" 가이드가 전달된다
 - [ ] `graph_then_vector` route일 때 "traverse_graph 우선, 추가 시 search_vectors" 가이드가 전달된다
+
+---
+
+### AC-IR16: Query Observability (쿼리 관측성)
+
+**쿼리 캡처**:
+- [ ] Stage 4 `MultiSearcher`에서 실행된 SQL, Vector kNN, BM25 Keyword, Cypher 쿼리가 `ExecutedQuery` 모델로 캡처된다
+- [ ] `ExecutedQuery` 모델에 `query_type`, `query_text`, `source`, `params` 필드가 포함된다
+- [ ] `SearchResult` 모델에 `executed_queries: list[ExecutedQuery]` 필드가 추가된다
+- [ ] Stage 6 Agent 도구(`query_rdb`, `search_vectors`, `search_keywords`, `traverse_graph`)에서 실행된 쿼리가 타입 접두사(`[SQL]`, `[Vector kNN]`, `[BM25 Keyword]`, `[Cypher]`)와 함께 캡처된다
+
+**Evidence 및 이벤트 포함**:
+- [ ] Stage 4 evidence에 `executed_queries` 리스트가 포함된다
+- [ ] Done 이벤트에 Stage 4 쿼리 + Stage 6 Agent 쿼리가 병합되어 전달된다
+- [ ] Agent 스킵 시에도 Stage 4 쿼리가 Done 이벤트에 포함된다
+
+**Frontend 표시**:
+- [ ] Queries 탭에서 SQL(blue), Cypher(purple), Vector kNN(teal), BM25(amber) 쿼리가 타입별 색상 뱃지로 구분된다
+- [ ] 쿼리 타입별 건수 요약이 표시된다
+- [ ] Pipeline Explorer의 SearchEvidence에 "Executed Queries" 섹션이 추가된다
+- [ ] Pipeline Explorer의 AgentEvidence에서 쿼리 타입별 색상이 적용된다
