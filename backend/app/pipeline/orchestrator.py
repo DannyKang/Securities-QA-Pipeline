@@ -159,6 +159,26 @@ class PipelineOrchestrator:
         # ── Stage 4: Multi-Search ────────────────────────────────────
         t0 = time.monotonic()
         search_result = self._searcher.search(intent, expanded, query_vector)
+
+        # Empty-result fallback: if a single-source route returned nothing,
+        # broaden to vector+keyword so downstream stages have context.
+        _has_any = (
+            search_result.rdb_records
+            or search_result.vector_hits
+            or search_result.keyword_hits
+            or search_result.graph_hits
+        )
+        if not _has_any and rd is not None:
+            route_val = rd.route.value
+            if route_val == "sql_only":
+                search_result.vector_hits = self._searcher._search_vector(query_vector)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded)
+            elif route_val == "graph_only":
+                search_result.vector_hits = self._searcher._search_vector(query_vector)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded)
+            elif route_val == "vector_only":
+                search_result.rdb_records = self._searcher._search_rdb(intent)
+
         ms = _ms(t0)
         detail = (
             f"rdb={len(search_result.rdb_records)}, "
@@ -218,7 +238,21 @@ class PipelineOrchestrator:
 
         # ── Stage 6: Agent ───────────────────────────────────────────
         t0 = time.monotonic()
-        agent_results = self._agent_orch.run(intent, fused)
+        # Skip agent when routing is highly confident on a single-source route
+        # AND Stage 4 already found data. If no data, let agent try to find it.
+        _has_search_data = (
+            search_result.rdb_records
+            or search_result.vector_hits
+            or search_result.keyword_hits
+            or search_result.graph_hits
+        )
+        _skip_agent = (
+            rd is not None
+            and rd.confidence >= settings.confidence_high_threshold
+            and rd.route.value in ("sql_only", "vector_only", "graph_only")
+            and _has_search_data
+        )
+        agent_results = [] if _skip_agent else self._agent_orch.run(intent, fused)
         ms = _ms(t0)
         tools = []
         for ar in agent_results:
