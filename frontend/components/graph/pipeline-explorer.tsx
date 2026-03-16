@@ -441,11 +441,25 @@ function IntentEvidence({ ev }: { ev: Record<string, unknown> }) {
 }
 
 /* ---- Multi-Search ---- */
+const QUERY_TYPE_COLORS: Record<string, string> = {
+  sql: "bg-blue-50 text-blue-600",
+  cypher: "bg-purple-50 text-purple-600",
+  vector_knn: "bg-teal-50 text-teal-600",
+  bm25_keyword: "bg-amber-50 text-amber-600",
+};
+const QUERY_TYPE_LABELS: Record<string, string> = {
+  sql: "SQL",
+  cypher: "Cypher",
+  vector_knn: "Vector kNN",
+  bm25_keyword: "BM25",
+};
+
 function SearchEvidence({ ev }: { ev: Record<string, unknown> }) {
   const rdb = (ev.rdb as Record<string, unknown>) || {};
   const kw = (ev.keyword as Record<string, unknown>) || {};
   const vec = (ev.vector as Record<string, unknown>) || {};
   const graph = (ev.graph as Record<string, unknown>) || {};
+  const queries = (ev.executed_queries as Array<{ type: string; query: string; source: string }>) || [];
 
   return (
     <div className="space-y-2">
@@ -456,6 +470,23 @@ function SearchEvidence({ ev }: { ev: Record<string, unknown> }) {
       <SearchSourceBlock title="Keyword (BM25)" count={kw.count as number} topScores={(kw.top_scores as Array<{ score: number; content: string }>) || []} />
       <SearchSourceBlock title="Vector (kNN)" count={vec.count as number} topScores={(vec.top_scores as Array<{ score: number; content: string }>) || []} />
       <SearchSourceBlock title="Graph" count={graph.count as number} graphSamples={(graph.sample as string[]) || []} />
+      {queries.length > 0 && (
+        <EvidenceSection title={`Executed Queries (${queries.length}건)`}>
+          <div className="space-y-1.5">
+            {queries.map((q, i) => (
+              <div key={i} className="rounded border border-slate-100 bg-white p-1.5">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span className={`text-[9px] font-medium px-1 py-0.5 rounded ${QUERY_TYPE_COLORS[q.type] || "bg-gray-50 text-gray-500"}`}>
+                    {QUERY_TYPE_LABELS[q.type] || q.type}
+                  </span>
+                  {q.source && <span className="text-[9px] text-slate-400">{q.source}</span>}
+                </div>
+                <pre className="text-[10px] font-mono text-slate-600 whitespace-pre-wrap break-all leading-relaxed">{q.query}</pre>
+              </div>
+            ))}
+          </div>
+        </EvidenceSection>
+      )}
     </div>
   );
 }
@@ -555,12 +586,21 @@ function AgentEvidence({ ev }: { ev: Record<string, unknown> }) {
           ))}
           {((a.executed_queries as string[]) || []).length > 0 && (
             <div className="mt-1 space-y-1">
-              <div className="text-[10px] font-bold text-slate-400">Cypher Queries (sample)</div>
-              {((a.executed_queries as string[]) || []).slice(0, 3).map((q, k) => (
-                <pre key={k} className="text-[10px] font-mono text-indigo-700 bg-indigo-50 rounded p-1.5 border border-indigo-100 whitespace-pre-wrap break-all">
-                  {q}
-                </pre>
-              ))}
+              <div className="text-[10px] font-bold text-slate-400">Executed Queries (sample)</div>
+              {((a.executed_queries as string[]) || []).slice(0, 4).map((q, k) => {
+                const isSql = typeof q === "string" && q.startsWith("[SQL]");
+                const isVector = typeof q === "string" && q.startsWith("[Vector");
+                const isBm25 = typeof q === "string" && q.startsWith("[BM25");
+                const bgColor = isSql ? "text-blue-700 bg-blue-50 border-blue-100"
+                  : isVector ? "text-teal-700 bg-teal-50 border-teal-100"
+                  : isBm25 ? "text-amber-700 bg-amber-50 border-amber-100"
+                  : "text-indigo-700 bg-indigo-50 border-indigo-100";
+                return (
+                  <pre key={k} className={`text-[10px] font-mono rounded p-1.5 border whitespace-pre-wrap break-all ${bgColor}`}>
+                    {q}
+                  </pre>
+                );
+              })}
             </div>
           )}
           {typeof a.error === "string" && <div className="text-xs text-red-600 mt-1">Error: {a.error}</div>}

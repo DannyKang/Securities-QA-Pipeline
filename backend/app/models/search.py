@@ -30,12 +30,21 @@ class SearchHit(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class ExecutedQuery(BaseModel):
+    """A query executed against a data source, captured for observability."""
+    query_type: str  # "sql" | "cypher" | "vector_knn" | "bm25_keyword"
+    query_text: str
+    source: str = ""  # table/index name
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class SearchResult(BaseModel):
     rdb_records: list[RdbRecord] = Field(default_factory=list)
     keyword_hits: list[SearchHit] = Field(default_factory=list)
     vector_hits: list[SearchHit] = Field(default_factory=list)
     graph_hits: list[SearchHit] = Field(default_factory=list)
     retrieval_plan: RetrievalPlan = RetrievalPlan.HYBRID
+    executed_queries: list[ExecutedQuery] = Field(default_factory=list)
 
 
 class FusedResult(BaseModel):

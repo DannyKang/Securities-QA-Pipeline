@@ -426,6 +426,7 @@ class Intent(BaseModel):
 | `data/route_exemplars.json` | 신규: Route exemplar 정의 파일 |
 | `config.py` | 신규 환경변수 추가 (SEMANTIC_ROUTER_THRESHOLD 등) |
 | `frontend/components/graph/pipeline-explorer.tsx` | IntentEvidence 컴포넌트 수정: Route 뱃지, Confidence 바, Needs/Fallback 시각화 |
+| `agents/etf_agent.py` | Route-aware 에이전트 프롬프트: 라우팅 결정(route, needs)을 프롬프트에 전달, RouteType별 도구 선택 가이드 |
 
 ### 9.2 변경되지 않는 컴포넌트
 
@@ -435,7 +436,7 @@ class Intent(BaseModel):
 | Stage 1 (Glossary Expander) | 의도 분류와 무관 |
 | Stage 2 (Embedding) | 벡터 생성은 기존과 동일, semantic router에서 재사용 |
 | Stage 5 (Result Fusioner) | RouteType 기반으로 입력이 바뀌지만 fusion 로직 자체는 유지 |
-| Stage 6~9 | 에이전트, 정제, 생성, 검증은 변경 불필요 |
+| Stage 7~9 | 정제, 생성, 검증은 변경 불필요 |
 | Frontend | Pipeline Explorer의 Intent+Routing evidence 표시 확장 필요 (아래 Section 10 참조) |
 
 ---
@@ -514,7 +515,85 @@ class Intent(BaseModel):
 
 ---
 
-## 11. Acceptance Criteria
+## 11. Route-aware 파이프라인 실행 최적화
+
+### 11.1 Empty-result Fallback (빈 결과 폴백)
+
+단일 소스 route(`sql_only`, `vector_only`, `graph_only`)에서 검색 결과가 0건인 경우, 다른 소스로 검색을 확장하여 빈 응답을 방지한다.
+
+#### 동작 규칙
+
+| 원래 Route | 결과 0건 시 추가 조회 소스 |
+|------------|--------------------------|
+| `sql_only` | Vector DB + Keyword 검색 |
+| `graph_only` | Vector DB + Keyword 검색 |
+| `vector_only` | RDB 검색 |
+
+#### 실행 위치
+
+Orchestrator Stage 4 (Multi-Search) 완료 직후, Stage 5 (Result Fusion) 이전에 실행한다.
+
+```
+Stage 4 (Multi-Search)
+  → [Stage 4.5] Empty-result Fallback (조건부)
+Stage 5 (Result Fusion)
+```
+
+#### 3단계 Graceful Degradation
+
+단일 소스 route에서의 실패를 3단계로 복구한다:
+
+1. **1차**: 지정된 route의 primary 소스만 검색
+2. **2차 (empty-result fallback)**: 결과 0건이면 다른 소스로 확장 검색
+3. **3차 (agent fallback)**: 확장 검색에도 결과 0건이면 Agent가 자율적으로 도구를 사용
+
+### 11.2 Route-aware Agent Skip (조건부 에이전트 스킵)
+
+높은 확신도의 단일 소스 route에서 검색 데이터가 충분히 확보된 경우, Agent 실행을 건너뛰어 불필요한 LLM 호출과 잘못된 도구 사용을 방지한다.
+
+#### 스킵 조건
+
+Agent 실행을 건너뛰려면 **모든 조건을 만족**해야 한다:
+
+| 조건 | 설명 |
+|------|------|
+| `routing_decision is not None` | 3계층 라우팅이 정상 동작 |
+| `confidence >= CONFIDENCE_HIGH_THRESHOLD` (0.85) | 높은 확신도 |
+| `route ∈ {sql_only, vector_only, graph_only}` | 단일 소스 route |
+| 검색 데이터 존재 | RDB/Vector/Keyword/Graph 중 1개 이상 결과 있음 |
+
+#### 스킵하지 않는 경우
+
+- 복합 route (`sql_then_vector`, `graph_then_vector`, `parallel_all`, `clarify_or_top2_fanout`)
+- 단일 소스 route이지만 confidence < 0.85
+- 단일 소스 route이지만 검색 결과 0건 (empty-result fallback 후에도)
+- `routing_decision`이 없는 경우 (하위 호환 모드)
+
+### 11.3 Route-aware Agent Prompt (라우팅 기반 에이전트 프롬프트)
+
+Agent가 실행될 때, 라우팅 결정(route, needs)을 에이전트 프롬프트에 전달하여 불필요한 도구 호출을 방지한다.
+
+#### 프롬프트에 추가되는 정보
+
+1. **Route 정보**: `sql_only`, `vector_only` 등 현재 route
+2. **Confidence**: 라우팅 확신도
+3. **Needs 정보**: 필요한 데이터 소스 (RDB/Vector/Graph)
+4. **Per-route 도구 가이드**: route별 사용해야 할/사용하지 않아야 할 도구 명시
+
+#### RouteType별 도구 가이드
+
+| Route | 도구 가이드 |
+|-------|-----------|
+| `sql_only` | `query_rdb`만 사용. Graph/Vector 불필요 |
+| `vector_only` | `search_vectors`, `search_keywords` 사용. RDB/Graph 불필요 |
+| `graph_only` | `traverse_graph` 사용. RDB/Vector 불필요 |
+| `sql_then_vector` | `query_rdb` 우선, 추가 문맥 필요 시 `search_vectors` |
+| `graph_then_vector` | `traverse_graph` 우선, 추가 문맥 필요 시 `search_vectors` |
+| `parallel_all` / `clarify_or_top2_fanout` | 적절한 도구를 자율적으로 선택 |
+
+---
+
+## 12. Acceptance Criteria
 
 ---
 
@@ -721,3 +800,29 @@ class Intent(BaseModel):
 - [ ] Route exemplar JSON 파일이 없거나 비어 있어도 앱이 시작된다 (Rule fallback 모드)
 - [ ] 모든 실패 경로에서 최종적으로 유효한 `Intent` + `RoutingDecision`이 반환된다
 - [ ] 에러 발생 시 로그에 원인과 fallback 경로가 기록된다
+
+---
+
+### AC-IR15: Empty-result Fallback 및 Route-aware Agent 실행
+
+**Empty-result Fallback**:
+- [ ] `sql_only` route에서 RDB 결과 0건이면 Vector + Keyword로 확장 검색된다
+- [ ] `graph_only` route에서 Graph 결과 0건이면 Vector + Keyword로 확장 검색된다
+- [ ] `vector_only` route에서 Vector 결과 0건이면 RDB로 확장 검색된다
+- [ ] 복합 route(`sql_then_vector` 등)에서는 empty-result fallback이 발동하지 않는다
+- [ ] 확장 검색에도 결과 0건이면 Agent가 정상 실행된다 (agent fallback)
+
+**Route-aware Agent Skip**:
+- [ ] `confidence >= 0.85` + 단일 소스 route + 검색 데이터 있음 → Agent 실행 스킵
+- [ ] `confidence >= 0.85` + 단일 소스 route + 검색 데이터 없음 → Agent 정상 실행
+- [ ] `confidence < 0.85` → Agent 정상 실행 (route 무관)
+- [ ] 복합 route → Agent 정상 실행 (confidence 무관)
+- [ ] `routing_decision` 없음 (하위 호환) → Agent 정상 실행
+
+**Route-aware Agent Prompt**:
+- [ ] Agent 프롬프트에 `routing_decision`의 route, confidence, needs 정보가 포함된다
+- [ ] `sql_only` route일 때 Agent에 "query_rdb만 사용" 가이드가 전달된다
+- [ ] `vector_only` route일 때 Agent에 "search_vectors, search_keywords 사용" 가이드가 전달된다
+- [ ] `graph_only` route일 때 Agent에 "traverse_graph 사용" 가이드가 전달된다
+- [ ] `sql_then_vector` route일 때 "query_rdb 우선, 추가 시 search_vectors" 가이드가 전달된다
+- [ ] `graph_then_vector` route일 때 "traverse_graph 우선, 추가 시 search_vectors" 가이드가 전달된다

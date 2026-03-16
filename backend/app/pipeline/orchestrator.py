@@ -169,15 +169,16 @@ class PipelineOrchestrator:
             or search_result.graph_hits
         )
         if not _has_any and rd is not None:
+            fallback_queries = search_result.executed_queries
             route_val = rd.route.value
             if route_val == "sql_only":
-                search_result.vector_hits = self._searcher._search_vector(query_vector)
-                search_result.keyword_hits = self._searcher._search_keyword(expanded)
+                search_result.vector_hits = self._searcher._search_vector(query_vector, fallback_queries)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded, fallback_queries)
             elif route_val == "graph_only":
-                search_result.vector_hits = self._searcher._search_vector(query_vector)
-                search_result.keyword_hits = self._searcher._search_keyword(expanded)
+                search_result.vector_hits = self._searcher._search_vector(query_vector, fallback_queries)
+                search_result.keyword_hits = self._searcher._search_keyword(expanded, fallback_queries)
             elif route_val == "vector_only":
-                search_result.rdb_records = self._searcher._search_rdb(intent)
+                search_result.rdb_records = self._searcher._search_rdb(intent, fallback_queries)
 
         ms = _ms(t0)
         detail = (
@@ -186,6 +187,11 @@ class PipelineOrchestrator:
             f"vec={len(search_result.vector_hits)}, "
             f"graph={len(search_result.graph_hits)}"
         )
+        # Build Stage 4 executed queries summary for evidence
+        stage4_queries = [
+            {"type": q.query_type, "query": q.query_text, "source": q.source}
+            for q in search_result.executed_queries
+        ]
         evidence_search = {
             "retrieval_plan": intent.retrieval_plan.value,
             "rdb": {
@@ -214,6 +220,7 @@ class PipelineOrchestrator:
                 "count": len(search_result.graph_hits),
                 "sample": [h.content[:100] for h in search_result.graph_hits[:3]],
             },
+            "executed_queries": stage4_queries,
         }
         events.append(StageEvent(stage="multi_search", status="done", ms=ms, detail=detail, evidence=evidence_search))
         yield SSEEvent("stage", stage="multi_search", status="done", ms=ms, detail=detail, evidence=evidence_search)
@@ -352,7 +359,7 @@ class PipelineOrchestrator:
         sources = self._build_sources(refined)
         data_sources = self._collect_data_sources(search_result, agent_results)
         subgraph_dict = refined.subgraph.model_dump() if refined.subgraph.nodes else {"nodes": [], "edges": []}
-        executed_queries = self._collect_queries(agent_results)
+        executed_queries = self._collect_queries(search_result, agent_results)
 
         yield SSEEvent(
             "done",
@@ -433,8 +440,20 @@ class PipelineOrchestrator:
         return sources
 
     @staticmethod
-    def _collect_queries(agent_results: list[AgentResult]) -> list[str]:
+    def _collect_queries(search_result, agent_results: list[AgentResult]) -> list[str]:
         queries: list[str] = []
+        # Stage 4: Multi-Search queries (SQL, Vector kNN, BM25, Cypher)
+        for eq in search_result.executed_queries:
+            if eq.query_type == "sql":
+                params_str = ", ".join(f"{k}='{v}'" for k, v in eq.params.items())
+                queries.append(f"[SQL] {eq.query_text}  -- params: {params_str}")
+            elif eq.query_type == "vector_knn":
+                queries.append(f"[Vector kNN] {eq.query_text}")
+            elif eq.query_type == "bm25_keyword":
+                queries.append(f"[BM25] index='{eq.source}', query='{eq.query_text[:120]}'")
+            elif eq.query_type == "cypher":
+                queries.append(f"[Cypher] {eq.query_text}")
+        # Stage 6: Agent queries (Cypher, SQL, Vector, etc.)
         for ar in agent_results:
             queries.extend(ar.executed_queries)
         return queries
