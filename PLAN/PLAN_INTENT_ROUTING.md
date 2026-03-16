@@ -11,11 +11,12 @@
 - `backend/app/pipeline/orchestrator.py` -- confidence 기반 실행 분기, evidence 업데이트
 - `backend/app/config.py` -- 신규 환경변수
 - `backend/app/data/route_exemplars.json` -- 신규 파일
+- `frontend/components/graph/pipeline-explorer.tsx` -- IntentEvidence 컴포넌트 수정
 
 ### 변경하지 않는 것
 - Stage 0~2 (Security, Glossary, Embedding)
 - Stage 5~9 (Fusion, Agent, Refine, Generate, Verify)
-- Frontend (evidence 표시 확장은 별도 태스크)
+- Frontend 레이아웃/탭 구조 (Pipeline Explorer 내 IntentEvidence 컴포넌트만 수정)
 
 ---
 
@@ -29,6 +30,7 @@
 | **Phase 2** | Semantic Router 구현 | SemanticRouter 클래스, exemplar 임베딩 캐시, cosine similarity 매칭 | exemplar 기반 route 분류 동작 확인 |
 | **Phase 3** | 3계층 통합 + LLM Judge | IntentClassifier 재작성, rule hint + semantic + LLM judge 통합 | 전체 3계층 라우팅 동작, confidence 기반 분기 |
 | **Phase 4** | MultiSearcher 연동 + 평가 | RouteType 기반 소스 선택, 평가 데이터셋, 품질 측정 | E2E 파이프라인 동작, route accuracy 측정 |
+| **Phase 5** | Frontend 시각화 | IntentEvidence 컴포넌트 수정: Route 뱃지, Confidence 바, Needs/Fallback 표시 | Pipeline Explorer에서 3계층 라우팅 결과 확인 가능 |
 
 ---
 
@@ -911,7 +913,142 @@ Phase별 완료 기준을 종합한 구현 검증 체크리스트이다. SPEC의
 
 ---
 
-## 8. 향후 고도화 (Phase 5+)
+## 8. Phase 5: Frontend Intent Routing 시각화
+
+### 배경
+
+Phase 3에서 backend의 Stage 3 evidence에 `intent_family`, `route`, `needs`, `fallback`, `classification_method` 등 신규 필드를 추가했으나, Frontend Pipeline Explorer의 `IntentEvidence` 컴포넌트는 여전히 기존 필드(`intent_type`, `retrieval_plan`, `routing_reason`)만 표시하고 있다.
+
+### Step 5-1: IntentEvidence 컴포넌트 수정
+
+#### 작업
+
+`frontend/components/graph/pipeline-explorer.tsx`의 `IntentEvidence` 함수를 수정하여 3계층 라우팅 결정 결과를 시각적으로 표시한다.
+
+#### 현재 IntentEvidence 구조 (AS-IS)
+
+```
+┌─ Intent Classification ──────────────┐
+│ Intent:        etf_fee               │
+│ 신뢰도:       75%                    │
+│ 복잡도:       simple                 │
+│ 매칭 키워드:  [수수료]               │
+└──────────────────────────────────────┘
+┌─ Entity Extraction ──────────────────┐
+│ product_name  TIGER 미국S&P500 (90%) │
+└──────────────────────────────────────┘
+┌─ Routing Decision ───────────────────┐
+│ Retrieval Plan:  RDB_ONLY            │
+│ 라우팅 근거:    keyword_matching     │
+└──────────────────────────────────────┘
+```
+
+#### 변경 후 구조 (TO-BE)
+
+```
+┌─ Routing Decision ───────────────────┐
+│ Route:         [sql_only]  (blue)    │
+│ Intent Family: [structured_fact]     │
+│ Confidence:    ████████████░░ 100%   │
+│ Method:        [semantic_router]     │
+│ Reason:        Semantic Router ...   │
+└──────────────────────────────────────┘
+┌─ Data Needs ─────────────────────────┐
+│ [RDB 정형 데이터]                     │
+└──────────────────────────────────────┘
+┌─ Fallback Strategy ──────────────────┐  ← strategy !== "none" 일 때만
+│ Strategy:      [top2_fanout] (amber) │
+│ Secondary:     [sql_then_vector]     │
+└──────────────────────────────────────┘
+┌─ Intent Classification ──────────────┐
+│ Legacy Intent: etf_fee               │
+│ 복잡도:       simple                 │
+│ 매칭 키워드:  [수수료]               │
+└──────────────────────────────────────┘
+┌─ Entity Extraction ──────────────────┐
+│ product_name  TIGER 미국S&P500 (90%) │
+└──────────────────────────────────────┘
+```
+
+#### Route 뱃지 색상 매핑
+
+```typescript
+const ROUTE_COLORS: Record<string, string> = {
+  sql_only:                "bg-blue-100 text-blue-700 border-blue-200",
+  vector_only:             "bg-purple-100 text-purple-700 border-purple-200",
+  graph_only:              "bg-amber-100 text-amber-700 border-amber-200",
+  sql_then_vector:         "bg-teal-100 text-teal-700 border-teal-200",
+  graph_then_vector:       "bg-orange-100 text-orange-700 border-orange-200",
+  parallel_all:            "bg-indigo-100 text-indigo-700 border-indigo-200",
+  clarify_or_top2_fanout:  "bg-red-100 text-red-700 border-red-200",
+};
+```
+
+#### Confidence 프로그레스 바 색상
+
+```typescript
+const confPct = (confidence as number) * 100;
+const barColor = confPct >= 85 ? "bg-emerald-500" : confPct >= 65 ? "bg-amber-500" : "bg-red-500";
+```
+
+#### Needs 뱃지 매핑
+
+```typescript
+const NEEDS_LABELS: Record<string, { label: string; color: string }> = {
+  exact_value:        { label: "RDB 정형 데이터",  color: "bg-blue-50 text-blue-700 border-blue-200" },
+  semantic_context:   { label: "Vector 문서 검색",  color: "bg-purple-50 text-purple-700 border-purple-200" },
+  relation_traversal: { label: "Graph 관계 탐색",   color: "bg-amber-50 text-amber-700 border-amber-200" },
+};
+```
+
+#### 산출물
+- `frontend/components/graph/pipeline-explorer.tsx` (수정: `IntentEvidence` 함수)
+
+#### 검증
+- Pipeline Explorer에서 Intent+Routing 단계 클릭 시 새 Routing Decision 카드가 표시된다
+- Route 뱃지가 RouteType별 색상으로 표시된다
+- Confidence 프로그레스 바가 구간별 색상으로 표시된다
+- Needs 뱃지가 true인 항목만 표시된다
+- Fallback 섹션이 strategy가 "none"이 아닐 때만 표시된다
+- 기존 Intent Classification, Entity Extraction 섹션이 유지된다
+
+---
+
+### Phase 5 완료 기준
+- [ ] `IntentEvidence` 컴포넌트가 Routing Decision, Needs, Fallback 섹션을 표시한다
+- [ ] Route 뱃지가 7개 RouteType별 색상으로 구분된다
+- [ ] Confidence 프로그레스 바가 3구간(green/amber/red)으로 표시된다
+- [ ] Classification Method가 뱃지로 표시된다
+- [ ] Needs 섹션이 true인 항목만 표시하고 모두 false이면 숨긴다
+- [ ] Fallback 섹션이 strategy !== "none"일 때만 표시된다
+- [ ] 기존 Intent/Entity 섹션이 하위 호환 유지된다
+- [ ] Backend 변경 없이 기존 SSE evidence 데이터만으로 동작한다
+
+---
+
+## 9. Phase 5 검증 (Frontend 시각화)
+
+| ID | 검증 항목 | SPEC AC | 검증 방법 |
+|----|----------|---------|----------|
+| P5-01 | Route 뱃지가 RouteType별 색상으로 표시됨 | AC-IR14 | `sql_only` = blue, `graph_only` = amber 등 UI 확인 |
+| P5-02 | Intent Family 뱃지 표시됨 | AC-IR14 | `structured_fact`, `relational_reasoning` 등 UI 확인 |
+| P5-03 | Confidence 프로그레스 바가 구간별 색상 | AC-IR14 | 100% = green, 75% = amber, 45% = red UI 확인 |
+| P5-04 | Classification Method 뱃지 표시됨 | AC-IR14 | `semantic_router` / `rule_fallback` UI 확인 |
+| P5-05 | Routing Reason 텍스트 표시됨 | AC-IR14 | "Semantic Router top-1 (score=1.000)" 등 UI 확인 |
+| P5-06 | Needs 뱃지: exact_value=true -> "RDB 정형 데이터" | AC-IR14 | sql_only 질의로 UI 확인 |
+| P5-07 | Needs 뱃지: semantic_context=true -> "Vector 문서 검색" | AC-IR14 | vector_only 질의로 UI 확인 |
+| P5-08 | Needs 뱃지: relation_traversal=true -> "Graph 관계 탐색" | AC-IR14 | graph_only 질의로 UI 확인 |
+| P5-09 | Needs 섹션: 모두 false이면 숨김 | AC-IR14 | 해당 시나리오 테스트 |
+| P5-10 | Fallback 섹션: strategy="none"이면 숨김 | AC-IR14 | confidence >= 0.85 질의로 UI 확인 |
+| P5-11 | Fallback 섹션: strategy="top2_fanout" amber 뱃지 | AC-IR14 | 중간 confidence 질의로 UI 확인 |
+| P5-12 | Fallback 섹션: strategy="safe_fallback" red 뱃지 | AC-IR14 | 낮은 confidence 질의로 UI 확인 |
+| P5-13 | 기존 Intent Classification 섹션 유지 | AC-IR14 | Legacy intent_type, 매칭 키워드 표시 확인 |
+| P5-14 | 기존 Entity Extraction 섹션 유지 | AC-IR14 | 엔티티 이름, 타입, confidence 표시 확인 |
+| P5-15 | Backend SSE 변경 없이 동작 | AC-IR14 | Backend 코드 미수정 상태에서 UI 정상 표시 |
+
+---
+
+## 10. 향후 고도화 (Phase 6+)
 
 이번 구현 범위에는 포함하지 않으나, 로그가 충분히 쌓인 후 진행할 수 있는 고도화 항목:
 

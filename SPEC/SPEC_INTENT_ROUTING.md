@@ -425,6 +425,7 @@ class Intent(BaseModel):
 | `pipeline/orchestrator.py` | RoutingDecision 기반 evidence 출력 업데이트, confidence 기반 실행 분기 |
 | `data/route_exemplars.json` | 신규: Route exemplar 정의 파일 |
 | `config.py` | 신규 환경변수 추가 (SEMANTIC_ROUTER_THRESHOLD 등) |
+| `frontend/components/graph/pipeline-explorer.tsx` | IntentEvidence 컴포넌트 수정: Route 뱃지, Confidence 바, Needs/Fallback 시각화 |
 
 ### 9.2 변경되지 않는 컴포넌트
 
@@ -435,11 +436,85 @@ class Intent(BaseModel):
 | Stage 2 (Embedding) | 벡터 생성은 기존과 동일, semantic router에서 재사용 |
 | Stage 5 (Result Fusioner) | RouteType 기반으로 입력이 바뀌지만 fusion 로직 자체는 유지 |
 | Stage 6~9 | 에이전트, 정제, 생성, 검증은 변경 불필요 |
-| Frontend | Pipeline Explorer의 Intent+Routing evidence 표시 확장만 필요 |
+| Frontend | Pipeline Explorer의 Intent+Routing evidence 표시 확장 필요 (아래 Section 10 참조) |
 
 ---
 
-## 10. Acceptance Criteria
+## 10. Frontend Intent Routing 시각화
+
+### 10.1 현황 및 목표
+
+현재 Pipeline Explorer의 `IntentEvidence` 컴포넌트는 기존 필드(`intent_type`, `retrieval_plan`, `routing_reason`)만 표시한다.
+3계층 라우팅에서 추가된 `intent_family`, `route`, `needs`, `fallback`, `classification_method`, `confidence` 등의 핵심 정보가 UI에 노출되지 않는다.
+
+**목표**: Pipeline Explorer의 Intent+Routing 단계를 클릭했을 때, 3계층 라우팅 결정 과정과 결과를 직관적으로 확인할 수 있도록 한다.
+
+### 10.2 UI 표시 항목
+
+#### 10.2.1 Routing Decision 카드 (신규 EvidenceSection)
+
+기존 "Routing Decision" 섹션을 3계층 라우팅 결과 전체를 표시하는 카드로 교체한다.
+
+| 표시 항목 | 소스 필드 | 표시 형태 |
+|-----------|-----------|-----------|
+| Route | `evidence.route` | 컬러 뱃지 (RouteType별 색상 구분) |
+| Intent Family | `evidence.intent_family` | 텍스트 뱃지 |
+| Confidence | `evidence.confidence` | 퍼센트 텍스트 + 프로그레스 바 (색상: >=85% green, 65-84% amber, <65% red) |
+| Classification Method | `evidence.classification_method` | 뱃지 (`semantic_router` / `llm_judge` / `rule_fallback`) |
+| Routing Reason | `evidence.routing_reason` | 텍스트 |
+
+#### 10.2.2 Needs 표시 (신규 EvidenceSection)
+
+`needs` 객체의 3개 boolean 필드를 시각적으로 표시한다.
+
+| 필드 | true일 때 표시 | 아이콘/색상 |
+|------|---------------|------------|
+| `exact_value` | "RDB 정형 데이터" | blue 뱃지 |
+| `semantic_context` | "Vector 문서 검색" | purple 뱃지 |
+| `relation_traversal` | "Graph 관계 탐색" | amber 뱃지 |
+
+`needs`의 모든 값이 false이면 해당 섹션을 숨긴다.
+
+#### 10.2.3 Fallback 전략 표시 (신규 EvidenceSection)
+
+`fallback.strategy`가 `"none"`이 아닐 때만 표시한다.
+
+| 표시 항목 | 소스 필드 | 표시 형태 |
+|-----------|-----------|-----------|
+| Fallback Strategy | `fallback.strategy` | 뱃지 (`top2_fanout` = amber, `safe_fallback` = red) |
+| Secondary Route | `fallback.secondary_route` | RouteType 뱃지 |
+
+#### 10.2.4 Route 뱃지 색상 규칙
+
+| RouteType | 색상 | 의미 |
+|-----------|------|------|
+| `sql_only` | blue | RDB 단독 |
+| `vector_only` | purple | Vector 단독 |
+| `graph_only` | amber | Graph 단독 |
+| `sql_then_vector` | teal | RDB + Vector 혼합 |
+| `graph_then_vector` | orange | Graph + Vector 혼합 |
+| `parallel_all` | indigo | 전체 병렬 |
+| `clarify_or_top2_fanout` | red | 모호/팬아웃 |
+
+#### 10.2.5 Pipeline Track의 Stage 4 detail 업데이트
+
+현재 Stage 3(Intent+Routing) 칩의 detail 텍스트가 `"route=sql_only, family=structured_fact, conf=1.00, plan=RDB_ONLY"` 형태로 표시된다. 이것은 backend에서 이미 전송되고 있으므로 추가 변경 불필요.
+
+### 10.3 변경 대상 파일
+
+| 파일 | 변경 내용 |
+|------|-----------|
+| `frontend/components/graph/pipeline-explorer.tsx` | `IntentEvidence` 컴포넌트 수정: Routing Decision 카드, Needs 표시, Fallback 전략, Route 뱃지 색상 추가 |
+
+### 10.4 변경하지 않는 것
+
+- Backend SSE evidence 구조 (이미 Phase 3에서 `intent_family`, `route`, `needs`, `fallback`, `classification_method` 필드가 포함됨)
+- 다른 Stage의 Evidence 컴포넌트 (Security, Glossary, Embedding 등)
+- 전체 레이아웃, 탭 구조, 그래프 시각화
+
+---
+
+## 11. Acceptance Criteria
 
 ---
 
@@ -573,6 +648,28 @@ class Intent(BaseModel):
 - [ ] Stage 0~2, Stage 5~9의 동작이 기존과 동일하다 (회귀 없음)
 - [ ] SSE 스트리밍 이벤트 순서가 기존과 동일하다
 - [ ] Frontend Pipeline Explorer에서 신규 evidence 필드가 표시된다
+
+---
+
+### AC-IR14: Frontend Intent Routing 시각화
+
+- [ ] Pipeline Explorer의 Intent+Routing 단계 클릭 시 **Routing Decision** 섹션이 표시된다
+  - [ ] `route` 값이 RouteType별 색상 뱃지로 표시된다 (sql_only=blue, vector_only=purple, graph_only=amber 등)
+  - [ ] `intent_family` 값이 텍스트 뱃지로 표시된다
+  - [ ] `confidence` 값이 퍼센트 텍스트 + 프로그레스 바로 표시된다
+    - [ ] >= 85%이면 green, 65-84%이면 amber, < 65%이면 red
+  - [ ] `classification_method`가 뱃지로 표시된다 (`semantic_router` / `llm_judge` / `rule_fallback`)
+  - [ ] `routing_reason`이 텍스트로 표시된다
+- [ ] **Needs** 섹션이 표시된다
+  - [ ] `exact_value=true`이면 "RDB 정형 데이터" 뱃지가 표시된다
+  - [ ] `semantic_context=true`이면 "Vector 문서 검색" 뱃지가 표시된다
+  - [ ] `relation_traversal=true`이면 "Graph 관계 탐색" 뱃지가 표시된다
+  - [ ] 모든 값이 false이면 Needs 섹션이 숨겨진다
+- [ ] **Fallback** 섹션이 `strategy !== "none"`일 때만 표시된다
+  - [ ] `top2_fanout`이면 amber 뱃지, `safe_fallback`이면 red 뱃지로 표시된다
+  - [ ] `secondary_route`가 RouteType 뱃지로 표시된다
+- [ ] 기존 Intent Classification 섹션(intent_type, 매칭 키워드)과 Entity Extraction 섹션이 유지된다
+- [ ] Backend SSE evidence 구조 변경 없이 기존 전송 데이터만으로 동작한다
 
 ---
 
